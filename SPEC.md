@@ -1,6 +1,6 @@
 # SPEC — "Capture everything" app for people with ADHD (v1)
 
-You (Codex) are the sole developer. Build the whole thing in this repo. Pick a short, friendly product name (2 syllables-ish, warm, not clinical) and use it consistently; record it in README.md.
+You (Codex) are the sole developer. Build the whole thing in this repo. The product is called **Noggin** (Telegram bot username: @N0gginbot — with a zero; link t.me/N0gginbot; display name "Noggin"). Use this name throughout branding, the web app, PWA manifest, README and all bot copy. Do not invent another name.
 
 ## 0. Who it's for
 A small group of friends with ADHD (5–30 users), hosted on one home server. Their stuff is scattered: links, shopping lists, recipes, phone numbers, things they were told over the phone / IRL, videos, todo lists, AI output, little texts they keep editing. The product is ONE place to throw anything, with zero sorting effort, plus a calm "One Thing" mode for tasks.
