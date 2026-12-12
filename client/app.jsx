@@ -104,6 +104,11 @@ const type = (x) =>
         : ["Photo", Image, "blue"]
       : types[x.kind];
 const endpoint = (x) => "/api/v1/items/" + x.id + "/attachment";
+function captureNotice({ item, items, undo }, message) {
+  return items
+    ? { message: "✅ Added " + items.length + " tasks", tasks: items, undo }
+    : { message, fix: item.id, undo };
+}
 const dateOf = (x, timezone) =>
   new Date(x).toLocaleDateString("en-US", {
     month: "short",
@@ -284,7 +289,7 @@ function App() {
     button.show();
     return () => button.offClick(handleBack);
   }, [user?.id, path, sheet]);
-  useDelay(() => notify(null), [toast], 6500);
+  useDelay(() => notify(null), [toast], toast?.tasks ? 15000 : 6500);
   useDelay(() => celebrate(false), [yay], 1750);
   async function run(path, method, data, message, done, revision) {
     try {
@@ -301,7 +306,8 @@ function App() {
         data?.pinned !== undefined
       )
         haptic();
-      if (message)
+      if (result.items) notify(captureNotice(result));
+      else if (message && (result.undo || path.startsWith("undo/")))
         notify({
           message: typeof message === "function" ? message(result) : message,
           undo: result.undo,
@@ -446,7 +452,18 @@ function App() {
         )}
         {toast && !sheet && (
           <div className="toast" role="status">
-            <span>{toast.message}</span>
+            {toast.tasks ? (
+              <div className="added-tasks">
+                <strong>{toast.message}</strong>
+                <ul>
+                  {toast.tasks.map((x) => (
+                    <li key={x.id}>{x.title}</li>
+                  ))}
+                </ul>
+              </div>
+            ) : (
+              <span>{toast.message}</span>
+            )}
             {toast.fix && (
               <>
                 <button onClick={() => open({ move: toast.fix })}>Move</button>
@@ -1416,13 +1433,14 @@ function Capture() {
       const r = await api("items", "POST", data);
       haptic(true);
       const x = r.item;
-      notify({
-        message: r.fallback
-          ? "I made a simple checklist locally."
-          : "Saved in " + (locationOf(tree, x).path || type(x)[0]),
-        fix: x.id,
-        undo: r.undo,
-      });
+      notify(
+        captureNotice(
+          r,
+          r.fallback
+            ? "I made a simple checklist locally."
+            : "Saved in " + (locationOf(tree, x).path || type(x)[0]),
+        ),
+      );
       close();
       await refresh();
       if (x.artifact) go("item/" + x.id + "/inbox/artifact");

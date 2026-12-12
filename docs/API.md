@@ -35,7 +35,7 @@ Every other API call requires an approved user and one of these credentials. The
 | GET /items?categoryId=recipe&subcategoryId=child-id | Optional exact location filters, combinable with `kind` and `q`. A parent filter alone includes all its children                                                            |
 | GET /archive                                        | Archived items, most recently archived first                                                                                                                                |
 | POST /archive/restore                               | Restore a batch, automatic archives or everything. Returns `{count, undo?}`                                                                                                 |
-| POST /items                                         | Create a capture, returning HTTP 201 with item and undo                                                                                                                     |
+| POST /items                                         | Create a capture, returning HTTP 201 with `{item, undo}` and an additional `items` array for a batch of tasks                                                               |
 | POST /artifacts                                     | Create an artifact from a description, a manual draft or a complete widget. Returns HTTP 201 with item, undo and fallback                                                   |
 | POST /items/:id/actions                             | Apply an artifact action, instruction or ordered edit batch. Returns item and optional undo                                                                                 |
 | GET /items/:id                                      | Single item                                                                                                                                                                 |
@@ -110,6 +110,10 @@ Explicit capture kinds are `link`, `video`, `shopping`, `recipe`, `contact`, `ta
   "undo": "undo-id"
 }
 ```
+
+**Multiple tasks.** A text capture or audio transcript listing 2–20 distinct to-dos can create several tasks in one transaction. For example, `{"body":"todo: call Sam at 5, water the plants and pay rent"}` returns `items` containing three full task objects in capture order. The existing `item` field equals `items[0]`. Each task uses its own short title as its body and inherits the capture’s category and subcategory. Single captures keep the existing response. Editing an item never splits it.
+
+Use the single `undo` token with `POST /undo/:id` within ten minutes to remove the entire batch. If any task has changed or been deleted, the request returns 409 and leaves all tasks untouched. Undo the newer change first. A recording is stored once and playable through each task’s attachment endpoint. Noggin retains the file while any item or unexpired Undo references it.
 
 Missing `archived`, `pinned`, `short`, and `checked` flags mean false. Links may have url and description. Contacts can supply phone and email. Recipes contain ingredients and steps as string arrays. Shopping entries and tiny task steps have id, text and checked. File metadata has id, mime, ext and audio. Download by **item ID**. Mutations can affect other items, such as the next task. Refresh lists after writing.
 

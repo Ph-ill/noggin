@@ -975,6 +975,17 @@ dialog p {
   text-decoration: underline;
   text-underline-offset: 4px;
 }
+.added-tasks {
+  padding-block: 6px;
+  overflow-wrap: anywhere;
+}
+.added-tasks ul {
+  margin: 4px 0 0;
+  padding-left: 18px;
+  line-height: 1.5;
+  max-height: 30dvh;
+  overflow-y: auto;
+}
 .empty,
 .loading {
   text-align: center;
