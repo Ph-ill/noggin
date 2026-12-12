@@ -179,15 +179,38 @@ try {
       );
       await s.patch(homeOnly ? recipe.id : note.id, { pinned: true });
       if (homeOnly) {
+        await s.patch(heard.id, { archived: true });
+        await s.patch(snippet.id, { archived: true });
         await page.goto(base + "/?review=1#inbox");
         await shot("inbox-categories", null, ".inbox .itemrow");
+        assert.deepEqual(
+          await page.locator(".chips button").allTextContents(),
+          [
+            "All13",
+            "Tasks5",
+            "Shopping1",
+            "Notes3",
+            "Links1",
+            "Recipes1",
+            "Contacts1",
+            "Heard0",
+            "Videos1",
+            "AI bits0",
+            "Pinned1",
+            "Archived2",
+          ],
+        );
         const titles = page.locator(".itemrow strong");
         assert.deepEqual((await titles.allTextContents()).slice(0, 3), [
           note.title,
           recipe.title,
           link.title,
         ]);
+        await page.getByRole("button", { name: "Heard 0" }).click();
+        await page.locator(".inbox .empty").waitFor();
+        assert.equal(await titles.count(), 0);
         await page.getByRole("button", { name: "Notes 3" }).click();
+        await titles.nth(2).waitFor();
         await page.locator(".itemrow").nth(3).waitFor({ state: "detached" });
         assert.deepEqual(await titles.allTextContents(), [
           note.title,

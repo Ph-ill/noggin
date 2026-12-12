@@ -436,6 +436,10 @@ test("Home pages newest first in place, opens details separately and goes back",
       null,
       { message_id: mid },
     );
+  const empty = await tap(home, /Tasks/);
+  assert.equal(empty.message_id, mid);
+  assert.equal(empty.text, "✅ Tasks · 0\n  · nothing yet");
+  assert.equal((await tap(empty, /Back/)).text, home.text);
   const page = await tap(home, /Notes/);
   assert.equal(page.method, "editMessageText");
   assert.equal(page.message_id, mid);

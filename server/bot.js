@@ -70,7 +70,11 @@ export function homeCard(items, kind, page = 0) {
   const { all, groups } = inbox(items);
   const group = groups.get(kind);
   const category = (key) => categories[key][1] + " " + categories[key][0];
+  const empty = "\n  · nothing yet";
   if (group) {
+    const heading = category(kind) + " · " + group.length;
+    const back = [btn("← Back to home", "home")];
+    if (!group.length) return [heading + empty, [back]];
     const pages = Math.ceil(group.length / 8);
     page = Math.max(0, Math.min(page, pages - 1));
     const rows = group.slice(page * 8, page * 8 + 8).map((x) => [
@@ -82,17 +86,8 @@ export function homeCard(items, kind, page = 0) {
     if (page) nav.push(btn("← Newer", jump(page - 1)));
     if (page + 1 < pages) nav.push(btn("Older →", jump(page + 1)));
     if (nav.length) rows.push(nav);
-    rows.push([btn("← Back to home", "home")]);
-    return [
-      category(kind) +
-        " · " +
-        group.length +
-        "\nNewest first · " +
-        (page + 1) +
-        " of " +
-        pages,
-      rows,
-    ];
+    rows.push(back);
+    return [heading + "\nNewest first · " + (page + 1) + " of " + pages, rows];
   }
 
   let text = "🌱 Noggin · Home";
@@ -109,6 +104,7 @@ export function homeCard(items, kind, page = 0) {
       length: heading.length,
     });
     text += heading;
+    if (!captures.length) text += empty;
     for (const item of captures.slice(0, 2))
       text += "\n  • " + shortTitle(item);
     buttons.push(btn(category(key), "home:" + key + ":0"));
