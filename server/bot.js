@@ -588,7 +588,7 @@ export function createBot(service, env, call) {
             " " +
             path +
             (x.archived ? " · 📦 Archived" : "") +
-            (heading ? " · " + heading : "") +
+            (token && heading ? " · " + heading : "") +
             "\n\n" +
             (text + preview).slice(0, 3900),
           rows,
@@ -852,7 +852,7 @@ export function createBot(service, env, call) {
           "Reply with " +
             (a === "shop"
               ? "groceries separated by commas."
-              : "one thing to do."),
+              : "one or more things to do."),
           { kind: a === "shop" ? "shopping" : "task" },
         );
       if (action === "listpage" && ["shop", "todo"].includes(a))
@@ -943,7 +943,11 @@ export function createBot(service, env, call) {
                   ? { action }
                   : { body: raw },
         );
-        return await detail(r.item, r.undo, "Updated");
+        return await detail(
+          r.item,
+          r.undo,
+          action === "ingredients" ? "Added to shopping" : "Updated",
+        );
       }
       if (action === "pile") {
         const rows = s
@@ -998,7 +1002,10 @@ export function createBot(service, env, call) {
       if (cmd || cb) return await reply(help, menu);
       if (!media && !m.forward_origin && !prompt) {
         if (
-          /^(?:what|show|open|my|shopping|grocery|to-?do).*\blist\b/i.test(raw)
+          /^(?:what|show|open|my|shopping|grocery|to-?do).*\blist\b/i.test(
+            raw,
+          ) &&
+          !/^(?:my )?to[ -]?do list\s*[:\n]/i.test(raw)
         )
           return await show(s, id, /to.?do/i.test(raw) ? "todo" : "shop");
         if (/^(?:what.*(?:do|focus|next|now)|one thing)[? ]*$/i.test(raw))
@@ -1024,6 +1031,22 @@ export function createBot(service, env, call) {
       if (r.item.kind === "artifact")
         return await artifacts.flush(id, r.item.id);
       s.bot("original" + m.message_id, r.item.id);
+      if (r.items) {
+        s.bot("lastItem", r.item.id);
+        return await say(
+          "✅ Added " +
+            r.items.length +
+            " tasks\n" +
+            r.items.map((x) => "• " + x.title).join("\n"),
+          [
+            ...chunks(
+              r.items.map((x, i) => btn("Open " + (i + 1), "inspect:" + x.id)),
+              4,
+            ),
+            ...undo(r.undo),
+          ],
+        );
+      }
       return await detail(
         r.item,
         r.undo,

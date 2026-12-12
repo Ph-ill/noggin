@@ -1,3 +1,5 @@
+import { z } from "zod";
+
 export const captureKinds = [
   "link",
   "video",
@@ -10,6 +12,7 @@ export const captureKinds = [
   "heard",
 ];
 export const kinds = [...captureKinds, "artifact"];
+export const untranscribed = "Voice note, not transcribed yet";
 export function sensitive(text = "") {
   const s = text.normalize("NFKC").replace(/[\u200b-\u200f]/g, "");
   if (
@@ -63,6 +66,118 @@ const shoppingPrefix =
   /^(?:add|buy|get|pick up|grab|need(?: to buy)?|we need|groceries|shopping(?: list)?)\b[ :\n-]*/i;
 const task =
   /^(?:i (?:need|have|want) to |remember to |remind me to |to-?do\b|task\b|book |call |email |send |text |pay |finish |write |clean |wash |make |schedule |plan |fix |renew |order |take |do |submit |water |reply |check |tidy |read |return |cancel |put |walk |organize |organise |update |prepare |go to |fold |sort |print |start |meet |pack |\[ \])/i;
+const taskLead = /^(?:i (?:need|have|want) to|remember to|remind me to)\s+/i;
+const taskHeader =
+  /^(?:(?:my )?(?:to[ -]?dos?(?: list)?|tasks?|things to do)|(?:do )?(?:\d+|two|three|four|five|six|seven|eight|nine|ten|a few) (?:things|tasks)(?: to do)?)(?: today)?[\s:,.!?-]+/i;
+const marker = /^(?:[-*•–—]\s*|\d{1,2}[.)]\s+)/;
+function withoutIntro(text) {
+  return text
+    .trim()
+    .replace(/^(?:hey|hi|hello)\b[\s,!.-]*/i, "")
+    .replace(
+      /^(?:(?:can|could) you )?(?:please )?(?:make|take) a note\b[\s,:!?.-]*/i,
+      "",
+    )
+    .replace(/^today\b[\s,:-]*/i, "")
+    .replace(taskLead, "");
+}
+function taskTitle(text) {
+  return withoutIntro(
+    text
+      .trim()
+      .replace(marker, "")
+      .replace(/^\[ \]\s*/, ""),
+  )
+    .replace(taskHeader, "")
+    .replace(taskLead, "")
+    .replace(/\s+/g, " ")
+    .replace(/(?: today)?[.!?,;]*$/i, "")
+    .trim()
+    .replace(/^./u, (c) => c.toUpperCase());
+}
+export const taskList = z
+  .array(
+    z
+      .string()
+      .max(120)
+      .regex(/^[^\p{Cc}\p{Zl}\p{Zp}<>\x60]+$/u)
+      .refine((s) => !/\*\*|__|\]\(/.test(s))
+      .overwrite(taskTitle)
+      .min(1)
+      .max(120)
+      .regex(/[\p{L}\p{N}]/u),
+  )
+  .min(2)
+  .max(20)
+  .refine(
+    (titles) =>
+      new Set(titles.map((s) => s.toLowerCase())).size === titles.length,
+  );
+
+// These verbs are useful in a list but ambiguous for an isolated capture.
+const action = (s) =>
+  task.test(s) ||
+  /^(?:chop|collect|bury|buy|pick up|drop off|feed|mow|vacuum|empty|visit|drive|review|build|paint|file|sign|run|cook|change|get|bring|phone|post|mail|draft|sweep|cut|plant|remove|replace|set|move|load|unload|back up|work out|charge|lock|ask|rake|scrub|shovel)\b/i.test(
+    s,
+  );
+
+function spokenTasks(body, header) {
+  // A single "and" is usually part of one job.
+  if (
+    !header &&
+    !/[,;]|\band (?:then |i need to |remind me to )|\band\b.*\band\b/i.test(
+      body,
+    )
+  )
+    return [];
+  const parts = [];
+  for (const clause of body.split(/[,;]\s*(?:and\s+)?/i)) {
+    const [first, ...rest] = clause.split(/\s+and\s+(?:then\s+)?/i);
+    parts.push(first);
+    // Keep objects and dependent actions like "call Sam and ask about the trip".
+    for (const part of rest) {
+      if (action(taskTitle(part)) && !/^ask\b/i.test(part)) parts.push(part);
+      else parts[parts.length - 1] += " and " + part;
+    }
+  }
+  return parts;
+}
+
+export function taskTitles(text, explicit = false) {
+  // The status appended to an audio caption isn't another to-do.
+  if (text.endsWith("\n" + untranscribed))
+    text = text.slice(0, -untranscribed.length - 1);
+  const intro = withoutIntro(text);
+  const header = taskHeader.test(intro);
+  let body = intro.replace(taskHeader, "").replace(taskLead, "");
+  // Only interpret inline numbers in a numbered list. "Call Sam at 5." is a time.
+  if (/^1[.)]\s/.test(body)) {
+    let next = 2;
+    body = body.replace(/\s(\d{1,2})[.)](?=\s)/g, (match, n) => {
+      if (+n !== next) return match;
+      next++;
+      return "\n";
+    });
+  }
+  const lines = body
+    .split(/\n|•/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const multiline = lines.length > 1;
+  const parts = multiline ? lines : spokenTasks(body, header);
+  if (parts.length < 2 || parts.length > 20) return;
+  const titles = parts.map(taskTitle);
+  if (!header && !explicit && titles.every((s) => shoppingPrefix.test(s)))
+    return;
+  const labeled = multiline
+    ? header || explicit || lines.every((s) => /^(?:[-*]\s*)?\[ \]/.test(s))
+    : header &&
+      !shoppingPrefix.test(titles[0]) &&
+      titles.every((s) => /^\S+ (?!and )/i.test(s));
+  if (!labeled && !titles.every(action)) return;
+  const unique = [...new Map(titles.map((s) => [s.toLowerCase(), s])).values()];
+  if (taskList.safeParse(unique).success) return unique;
+}
 const ingredients =
   /^\s*[-•*]?\s*[\d½¼¾].*?(?:g\b|oz\b|cups?\b|tsp\b|tbsp\b|ml\b|\s+[a-z])/i;
 function recipe(text) {
@@ -99,6 +214,7 @@ export function classify(text, force) {
   const email = text.match(/[\w.+-]+@[\w.-]+\.\w+/)?.[0];
   const lines = text.split("\n");
   let kind = force;
+  const tasks = force ? undefined : taskTitles(text);
   if (!kind) {
     if (url)
       kind =
@@ -117,7 +233,7 @@ export function classify(text, force) {
       /\bingredients\b|^recipe[: ]|\b(?:method|directions|instructions):/i.test(
         text,
       ) ||
-      lines.filter((l) => ingredients.test(l)).length >= 2
+      (!tasks && lines.filter((l) => ingredients.test(l)).length >= 2)
     )
       kind = "recipe";
     else if (
@@ -126,7 +242,7 @@ export function classify(text, force) {
       )
     )
       kind = "heard";
-    else if (task.test(text)) kind = "task";
+    else if (tasks || task.test(text)) kind = "task";
     else if (email || phone) kind = "contact";
     else if (
       /^add .+ to (?:my |the )?(?:shopping|grocery) list/i.test(text) ||
@@ -168,6 +284,7 @@ export function classify(text, force) {
     });
   if (kind === "recipe") Object.assign(result, recipe(text));
   if (kind === "task") {
+    if (tasks) result.tasks = tasks;
     const m = text.match(/(\d+)\s*(min(?:ute)?s?|hours?|hrs?)\b/i);
     result.minutes = m
       ? Math.min(1440, Math.max(1, +m[1] * (/^h/i.test(m[2]) ? 60 : 1)))

@@ -30,7 +30,14 @@ import {
   localEdit,
   applyOperation,
 } from "./artifacts.js";
-import { captureKinds, sensitive, local, inPeriod } from "./parse.js";
+import {
+  captureKinds,
+  classify,
+  sensitive,
+  local,
+  inPeriod,
+  untranscribed,
+} from "./parse.js";
 import { provider, preview } from "./providers.js";
 
 export function ensure(
@@ -514,13 +521,12 @@ export function createService(env, options = {}) {
             if (autoDetect && artifactIntent(description))
               return createArtifact({ description });
           }
-          body = [body, transcript || "Voice note, not transcribed yet"]
-            .filter(Boolean)
-            .join("\n");
+          body = [body, transcript || untranscribed].filter(Boolean).join("\n");
         } else body ||= "Photo";
       }
       value.parse(body);
-      const fields = await ai.classify(
+      if (file?.audio) check(body);
+      const { tasks, ...fields } = await ai.classify(
         body,
         target?.kind ?? kind,
         categories(),
@@ -536,24 +542,38 @@ export function createService(env, options = {}) {
           else file = undefined;
         }
       }
-      const item = make(body, fields, file);
       // The category may have disappeared during transcription, AI or preview.
-      if (target) Object.assign(item, destination(input));
-      else if (!validLocation(categories(), item, true)) {
-        item.categoryId = item.kind;
-        delete item.subcategoryId;
+      if (target) Object.assign(fields, destination(input));
+      else if (!validLocation(categories(), fields, true)) {
+        fields.categoryId = fields.kind;
+        delete fields.subcategoryId;
       }
-      if (options.created) item.created = options.created(rows().length);
+      const items = tasks
+        ? tasks.map((title) => {
+            check(title);
+            return make(
+              title,
+              { ...fields, ...classify(title, "task"), title },
+              file,
+            );
+          })
+        : [make(body, fields, file)];
+      if (options.created) {
+        const start = rows().length;
+        items.forEach((item, i) => (item.created = options.created(start + i)));
+      }
       me();
       if (file)
         writeFileSync(join(uploads, file.id), bytes, {
           mode: 0o600,
           flag: "wx",
         });
-      return change((map) => {
-        map.set(item.id, item);
-        return item;
+      const result = change((map) => {
+        for (const item of items) map.set(item.id, item);
+        return items[0];
       });
+      if (tasks) result.items = items;
+      return result;
     }
     async function patch(key, input) {
       const data = patchSchema.parse(input);
@@ -573,7 +593,7 @@ export function createService(env, options = {}) {
       ensure(canMove(old, { kind }), "Artifacts need an artifact category.");
       const fresh =
         kind !== old.kind || (data.body && body !== old.body)
-          ? make(body, await ai.classify(body, kind), old.file)
+          ? make(body, classify(body, kind), old.file)
           : null;
       if (data.action === "stuck") ensure(old.kind === "task");
       const steps =
@@ -618,9 +638,12 @@ export function createService(env, options = {}) {
           if (target.subcategoryId) x.subcategoryId = target.subcategoryId;
           else delete x.subcategoryId;
         }
-        for (const k of ["pinned", "archived", "minutes"])
-          if (data[k] !== undefined) x[k] = data[k];
-        if (data.minutes !== undefined) ensure(x.kind === "task");
+        for (const k of ["pinned", "archived"])
+          if (data[k] !== undefined && data[k] !== !!x[k]) x[k] = data[k];
+        if (data.minutes !== undefined) {
+          ensure(x.kind === "task");
+          x.minutes = data.minutes;
+        }
         if (x.archived && x.state === "now") x.state = "next";
         if (data.entry) {
           const e = found(x.entries?.find((e) => e.id === data.entry));
@@ -653,12 +676,16 @@ export function createService(env, options = {}) {
               short: a === "stuck",
             });
             if (steps) x.tiny = entries(steps);
-          } else {
+          } else if (a !== x.state) {
+            const hasNext = () =>
+              [...map.values()].some(
+                (t) => t.id !== key && !t.archived && t.state === "next",
+              );
+            // With nobody else queued, change() would promote it straight back.
+            if (a === "next" && x.state === "now" && !hasNext()) return x;
             x.state =
               a === "skip"
-                ? [...map.values()].some(
-                    (t) => t.id !== key && !t.archived && t.state === "next",
-                  )
+                ? hasNext()
                   ? "next"
                   : "later"
                 : a === "toggle"
