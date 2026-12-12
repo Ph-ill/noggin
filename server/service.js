@@ -1,6 +1,10 @@
 import { DatabaseSync } from "node:sqlite";
 import {
+  closeSync,
+  constants,
+  lstatSync,
   mkdirSync,
+  openSync,
   writeFileSync,
   readFileSync,
   unlinkSync,
@@ -26,6 +30,7 @@ const found = (x) => {
   return x;
 };
 const uid = () => randomBytes(9).toString("base64url");
+const undoWindow = 10 * 60 * 1000;
 const value = z.string().trim().min(1).max(20000);
 const time = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/);
 const settingsSchema = z
@@ -236,7 +241,8 @@ export function createService(env, options = {}) {
           changes.push({ key, prev, after: next?.revision });
           write(key, next);
         }
-        const undo = uid();
+        const undo = uid(),
+          expires = now + undoWindow;
         if (undoId)
           statement("DELETE FROM undos WHERE user_id=? AND id=?").run(
             id,
@@ -247,9 +253,18 @@ export function createService(env, options = {}) {
             id,
             undo,
             JSON.stringify(changes),
-            now + 600000,
+            expires,
           );
         db.exec("COMMIT");
+        // Undoing a capture can drop the last reference immediately.
+        if (undoId) cleanup();
+        else if (
+          changes.some(
+            ({ key, prev }) =>
+              prev?.file && prev.file.id !== map.get(key)?.file?.id,
+          )
+        )
+          scheduleCleanup(expires);
         events.emit("change", id);
         return { item, undo: !undoId && changes.length ? undo : undefined };
       } catch (error) {
@@ -542,18 +557,82 @@ export function createService(env, options = {}) {
       statement("DELETE FROM tokens WHERE user_id=?").run(id);
     events.emit("change", id);
   }
+  let cleanupTimer;
+  function scheduleCleanup(expires) {
+    // New deletes have a full undo window, so an existing timer runs first.
+    const delay = Math.max(1, Math.min(undoWindow, expires - Date.now()));
+    cleanupTimer ??= setTimeout(cleanup, delay).unref();
+  }
   function cleanup() {
-    statement("DELETE FROM tokens WHERE expires<=?").run(Date.now());
-    statement("DELETE FROM undos WHERE expires<=?").run(Date.now());
-    for (const file of readdirSync(uploads)) {
-      if (!/^[\w-]{12}$/.test(file)) continue;
-      if (
-        !statement(
-          "SELECT 1 FROM items WHERE instr(doc,?) UNION ALL SELECT 1 FROM undos WHERE instr(changes,?) LIMIT 1",
-        ).get(file, file)
-      )
-        unlinkSync(join(uploads, file));
+    clearTimeout(cleanupTimer);
+    cleanupTimer = undefined;
+    let keep;
+    try {
+      keep = retainedMedia();
+    } catch (error) {
+      // An incomplete reference scan (e.g. malformed JSON) must neither
+      // delete files nor turn an already committed Undo into a failure.
+      if (error.code !== "ERR_SQLITE_ERROR") throw error;
+      return;
     }
+    sweepUploads(keep);
+  }
+  function retainedMedia() {
+    const now = Date.now();
+    statement("DELETE FROM tokens WHERE expires<=?").run(now);
+    statement("DELETE FROM undos WHERE expires<=?").run(now);
+
+    // Check exact references across all owners once, before unlinking anything.
+    const keep = new Set();
+    for (const { file } of statement(
+      "SELECT json_extract(doc, '$.file.id') AS file FROM items",
+    ).iterate())
+      if (file) keep.add(file);
+
+    // Rebuild the timer even after a restart. Only the last undo protecting
+    // a file matters, and files still on items need no timer.
+    let next = Infinity;
+    for (const { file, expires } of statement(
+      `SELECT json_extract(value, '$.prev.file.id') AS file, expires
+       FROM undos, json_each(undos.changes) ORDER BY expires DESC`,
+    ).iterate()) {
+      if (!file || keep.has(file)) continue;
+      keep.add(file);
+      next = Math.min(next, expires);
+    }
+    if (next !== Infinity) scheduleCleanup(next);
+    return keep;
+  }
+  function sweepUploads(keep) {
+    let root = uploads,
+      fd,
+      removed = 0;
+    try {
+      if (!lstatSync(dir).isDirectory()) return;
+      if (process.platform === "linux") {
+        // Pin the directory so a concurrent symlink swap cannot redirect unlink.
+        fd = openSync(uploads, constants.O_DIRECTORY | constants.O_NOFOLLOW);
+        root = `/proc/self/fd/${fd}`;
+      } else if (!lstatSync(uploads).isDirectory()) return;
+      for (const file of readdirSync(root)) {
+        if (!/^[\w-]{12}$/.test(file) || keep.has(file)) continue;
+        const path = join(root, file);
+        try {
+          const stat = lstatSync(path);
+          if (!stat.isFile() || stat.nlink !== 1) continue;
+          unlinkSync(path);
+          removed++;
+        } catch {
+          // A missing or inaccessible file must not block the rest of the sweep.
+        }
+      }
+    } catch {
+      return; // Retry an unavailable directory on the next sweep.
+    } finally {
+      if (fd !== undefined) closeSync(fd);
+    }
+    if (removed)
+      console.info(`Media cleanup: removed ${removed} orphan file(s)`);
   }
   return {
     events,
@@ -578,7 +657,10 @@ export function createService(env, options = {}) {
     logout(token) {
       statement("DELETE FROM tokens WHERE hash=?").run(hash(token));
     },
-    close: () => db.close(),
+    close() {
+      clearTimeout(cleanupTimer);
+      db.close();
+    },
   };
 }
 async function identify(buffer) {

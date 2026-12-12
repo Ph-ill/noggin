@@ -69,7 +69,7 @@ Send messages directly or use `/start`, `/now`, `/list`, `/shop`, `/todo`, `/fin
 
 ## Data and limitations
 
-One Node process serves the React PWA, [JSON API](docs/API.md), SSE and Telegram. Both interfaces use the same user-scoped service. Login tokens are stored as hashes. Private media is served through authenticated endpoints. Deleted items stay recoverable for ten minutes. Expired undo data and unreferenced uploads are cleaned at startup and hourly. The database and files are unencrypted on disk. Protect the volume and backups.
+One Node process serves the React PWA, [JSON API](docs/API.md), SSE and Telegram. Both interfaces use the same user-scoped service. Login tokens are stored as hashes. Private media is served through authenticated endpoints. Deleted items stay recoverable for ten minutes. Noggin removes unreferenced uploads when Undo expires or is used. It also checks for orphaned uploads at startup and every ten minutes. The database and files are unencrypted on disk. Protect the volume and backups.
 
 Noggin checks text, captions, edits, search terms and available transcripts for likely credentials before saving them. It rejects labels with values, likely API keys, bearer tokens, and suspicious strings near usernames. “Password reset email from bank” is an ordinary reminder and is allowed. The detector can miss secrets or flag innocent text. Photos have no OCR, and untranscribed audio cannot be scanned. Never send credentials. Telegram receives messages before the bot can request deletion.
 
