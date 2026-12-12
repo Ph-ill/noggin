@@ -29,35 +29,46 @@ Open [the local demo](http://localhost:8080/?dev=1). It starts empty. Try “Cal
 ## Use Noggin
 
 - **Open Noggin** in the bot menu, pinned Home or `/login` launches the Telegram Mini App. After approval, you sign in automatically. New friends should send `/start` to the bot and wait for an admin. To sign in separately in a browser or PWA, use **Open in browser ↗** from `/login`.
-- Tap **+** to paste, write, attach a photo, or record a voice note. Use **Fix** on a confirmation or the type selector in detail to correct a guess. An installed Android PWA can receive shared text, a link, a photo or audio. Open the installed app online once to activate its service worker.
+- Tap **+** to paste, write, attach a photo, or record a voice note. Use **Move** on a confirmation or the type selector in detail to correct a guess. An installed Android PWA can receive shared text, a link, a photo or audio. Open the installed app online once to activate its service worker.
 - **Inbox** keeps the newest captures first. Tap a category to see its subcategories, then tap a subcategory to narrow the list. Tap the same subcategory again to clear it. Use **Move** on a save confirmation or item to change where it lives. Pin favorites or archive anything. Open a note to edit it in place. In Telegram, reply to the saved message with replacement text or tap Edit for a copyable version.
 - **Telegram Home** follows your Inbox category order, including empty categories. It shows counts, up to two recent captures and a compact breakdown by subcategory. Each shopping capture counts once. Large collections get shorter previews or summary counts and pages of 12 category buttons. Tap a category to browse, then **Back to home** to return. The bot quietly pins Home after approval, syncs Home on startup and refreshes the message when either interface changes. Send `/home` to restore the pin.
+- **🧩 Artifacts** are private, interactive items. Make a checklist, tracker, comparison table, timed routine, packing list, note card or poll. A poll is just for you. Vote or let Noggin pick for you.
 - **Find** understands phrases like “Sam’s number”, “that pasta recipe” and “links from this week”. Local parsing and SQLite FTS5 work without a model.
 - **Now** shows one task. **Stuck** offers tiny steps and a five-minute start. **Not now** rotates to another Next task or puts the last one into Later. Open **Task pile** to pick one or let Noggin choose. The to-do list and task pile share the same tasks.
 - **Lists** includes shopping and to-do checklists. Recipes can send all ingredients to shopping. Clearing checked tasks archives them. Clearing groceries removes checked entries and archives fully checked captures. Changes offer temporary undo.
 - **Settings** controls appearance, Telegram nudges, local quiet hours and timezone. Nudges default to off. For 1, 3 or 5 nudges, Noggin divides the awake interval into equal windows. Snooze requests a reminder in 30 minutes, deferred during quiet hours. Equal quiet times mean no quiet interval.
 
+### Make an artifact
+
+Open **Inbox → Artifacts → New artifact** or send `/make` (also `/artifact`) to pick a type. Give it a title and optional items separated by commas or new lines. Try `/make Moving house: boxes, book van, change address` for a checklist. For a routine, try “Morning: stretch 2 min, breathe 30 sec”. These work without an AI key.
+
+Tap **Describe it** or send “make a habit tracker for water, stretching and reading and pin it” in chat. With AI enabled, Noggin asks the configured provider for plain data and checks it against a fixed set of widgets. If the model is unavailable, over budget or returns invalid data twice, Noggin makes a simple checklist and lets you know.
+
+With transcription enabled (`AI_API_KEY` and `AI_TRANSCRIBE_MODEL`), send a voice note or audio file saying “make me a checklist for moving house and pin it”. Noggin saves just the artifact and pins its live Telegram message alongside Home. It doesn’t store a second note or the recording for these requests. Other recordings stay attached to ordinary captures, even when transcription is unavailable or fails. Media captions don’t trigger automatic artifact creation.
+
+Reply to the live Telegram message with “add book van”, “tick boxes”, “remove boxes”, “add a section Kitchen” or “rename to Big Move”. You can also say “add book van to the moving list”. Tap **Edit** in the app for the same instructions. Changes sync both ways and offer Undo. Pin several artifacts alongside Home. With HTTPS, **Open ↗** takes you straight to the artifact in the Mini App. The app counts down live during timed steps. Tap **↻** in chat to see how much time is left.
+
 ## Categories and subcategories
 
-Open **Settings → Categories** in the web app or Mini App, or send **`/categories`** in Telegram. Add a category, choose its type, and give it a name, an emoji and a colour. Tap an existing category to edit it, add examples for sorting or create a subcategory. Use the arrows to change the order. Each account has room for 40 categories including the nine built-ins, with up to 12 subcategories each. Hidden entries still count.
+Open **Settings → Categories** in the web app or Mini App, or send **`/categories`** in Telegram. Add a category, choose its type, and give it a name, an emoji and a colour. Tap an existing category to edit it, add examples for sorting or create a subcategory. Use the arrows to change the order. Each account has room for 40 categories including the ten built-ins, with up to 12 subcategories each. Hidden entries still count.
 
-**Type and location are separate.** The item's `kind` controls how Noggin handles it. For example, a task in a custom Work category still appears in Now and the to-do list. A category has one fixed kind, shared by its subcategories. Moving within that kind preserves details such as shopping ticks. Moving to a different kind rebuilds details from the original text and can reset checklists or task progress. Use **Undo** to reverse the move.
+**Type and location are separate.** The item's `kind` controls how Noggin handles it. For example, a task in a custom Work category still appears in Now and the to-do list. A category has one fixed kind, shared by its subcategories. Moving within that kind preserves details such as shopping ticks. Moving to a different kind rebuilds details from the original text and can reset checklists or task progress. Artifacts move only between categories of type Artifacts, preserving their widgets and progress. Use **Undo** to reverse the move.
 
 **Hide** removes a branch from category filters, Move and Home. Its captures remain accessible in All and Find, and lists still work. Restore it in the manager. You can rename or hide built-ins. Deleting a custom subcategory moves its captures to the parent. Deleting a custom category removes its subcategories and moves all their captures to the built-in category for that kind. Both interfaces ask for confirmation. Undo is available for ten minutes unless a newer change conflicts.
 
 ### Telegram shortcuts
 
-| Send | Result |
-| --- | --- |
-| `/categories` or `what categories do I have?` | Open the manager, including hidden categories |
-| `/newcategory` | Choose a type and reply with a name |
-| `/newcategory Gift ideas 🎁` or `make a category called Gift ideas` | Create a Notes category |
-| `add subcategory Dinners to Recipes` | Create a subcategory with the parent’s type |
-| `rename category Gift ideas to Presents` | Change a name without moving items |
-| `hide Presents` or `restore Presents` | Hide or show a category |
-| `delete category Presents` | Preview the destination and confirm or cancel |
-| `/move` or the **Move** button | Pick a category and optionally a subcategory |
-| `move this to Recipes › Dinners` or `/move Recipes > Dinners` | Move the item you reply to, or the last item the bot showed you |
+| Send                                                                | Result                                                          |
+| ------------------------------------------------------------------- | --------------------------------------------------------------- |
+| `/categories` or `what categories do I have?`                       | Open the manager, including hidden categories                   |
+| `/newcategory`                                                      | Choose a type and reply with a name                             |
+| `/newcategory Gift ideas 🎁` or `make a category called Gift ideas` | Create a Notes category                                         |
+| `add subcategory Dinners to Recipes`                                | Create a subcategory with the parent’s type                     |
+| `rename category Gift ideas to Presents`                            | Change a name without moving items                              |
+| `hide Presents` or `restore Presents`                               | Hide or show a category                                         |
+| `delete category Presents`                                          | Preview the destination and confirm or cancel                   |
+| `/move` or the **Move** button                                      | Pick a category and optionally a subcategory                    |
+| `move this to Recipes › Dinners` or `/move Recipes > Dinners`       | Move the item you reply to, or the last item the bot showed you |
 
 Use the full path for a subcategory. Names match without regard to case. Send commands as standalone messages. A reply to a saved item normally edits it, with an explicit move taking precedence. Forwarded text and media captions skip category commands.
 
@@ -65,7 +76,7 @@ Use the full path for a subcategory. Names match without regard to case. Send co
 
 Without an AI key, Noggin matches words and common English plurals in visible names and sorting examples within the detected kind. With AI enabled, classification can send that account’s visible category and subcategory names, IDs, kinds and shortened examples to the configured provider. The category data is limited to 24 rows and 4 KiB in display order. Noggin accepts only an offered path of the same kind with confidence of at least 0.75. Missing, unknown or low-confidence choices use the built-in category. If the provider is unavailable, local rules take over. Keep sensitive information out of names and examples.
 
-Back up the stopped service’s data volume before upgrading. Startup creates `category_config` if missing, including on an empty database. Existing accounts see the original nine categories until they customise them. Older captures use their kind as their category on read. Startup leaves item documents, search indexes and existing Undo records in place. No backfill or manual migration is required. See the [category API](docs/API.md#categories).
+Back up the stopped service’s data volume before upgrading. Startup creates `category_config` if missing, including on an empty database. Existing accounts keep their category settings and gain Artifacts. Older captures use their kind as their category on read. Startup leaves item documents, search indexes and existing Undo records in place. No backfill or manual migration is required. See the [category API](docs/API.md#categories).
 
 ## Deploy with Docker Compose
 
@@ -76,7 +87,7 @@ Back up the stopped service’s data volume before upgrading. Startup creates `c
 5. Each admin should message the bot with `/start` first so Telegram can deliver approval requests. Admin IDs are automatically approved. Friends send `/start` in a private chat. Admins can approve or decline from the notification and manage access later with `/users`. Blocking revokes sessions. Removing an admin ID removes the role on restart. Use `/users` to block the account if needed.
 6. With an HTTPS `PUBLIC_BASE_URL` (production uses `https://noggin.coolphill.com`), startup sets the default private-chat menu button and refreshes pinned Home cards. The Mini App opens at this origin. The browser button in `/login` carries a separate single-use, 15-minute magic link. Open it in the browser that will use Noggin. If a browser or installed PWA uses separate cookies, request a fresh link for it. On iOS, use Safari’s Add to Home Screen. On Android, use Chrome’s Install option.
 
-Send messages directly or use `/start`, `/home`, `/now`, `/list`, `/shop`, `/todo`, `/find`, `/recent`, `/categories`, `/newcategory`, `/move`, `/login`, `/settings`, `/help`. Telegram list cards update in place. Send `/shop` again to bring a list back to the bottom.
+Send messages directly or use `/start`, `/home`, `/now`, `/list`, `/shop`, `/todo`, `/make`, `/artifact`, `/find`, `/recent`, `/categories`, `/newcategory`, `/move`, `/login`, `/settings`, `/help`. Telegram list cards update in place. Send `/shop` again to bring a list back to the bottom.
 
 ## Telegram Mini App
 
@@ -90,27 +101,26 @@ Telegram Web embeds the HTTPS app shell from `https://web.telegram.org`. Preserv
 
 See [`.env.example`](.env.example) for a ready-to-copy template.
 
-
-| Variable | Default | Purpose |
-| --- | --- | --- |
-| PUBLIC_BASE_URL | http://localhost:8080 | Mini App launch URL (HTTPS), magic links, cookie security and browser origin checks |
-| SESSION_SECRET | Random at startup | HMAC key for tokens. Changing it invalidates sessions |
-| TELEGRAM_BOT_TOKEN | Empty | Enables long polling and verifies Mini App sign-ins |
-| ADMIN_TELEGRAM_IDS | Empty | Comma-separated numeric IDs |
-| AI_BASE_URL | https://api.openai.com/v1 | OpenAI-compatible base including version |
-| AI_API_KEY | Empty | Enables model-assisted sorting, steps and search |
-| AI_MODEL | gpt-4o-mini | Chat model with JSON mode |
-| AI_REASONING_EFFORT | Empty | Leave unset or blank to use the model default. Otherwise Noggin sends this value as `reasoning_effort`. For `gpt-6.2-sol`, use `low`, `medium`, `high` or `xhigh`. Use `none` only with models that support it. |
-| AI_TRANSCRIBE_MODEL | Empty | Enable audio transcription with a model and API key |
-| AI_MONTHLY_BUDGET_USD | 5 | Shared estimated spend ceiling per UTC month. Zero disables paid calls |
-| AI_USD_PER_MILLION | 1 | Estimated blended chat price per million tokens |
-| PASSWORD_MANAGER_HINT | a password manager is the safe place for that. | End of the credential warning, optionally including a URL |
-| PORT | 8080 | Container or local service port |
-| DATA_DIR | ./data | SQLite and uploads. Compose sets /data |
-| TZ | UTC | Default IANA timezone. Example file uses America/Chicago |
-| DEV_LOGIN | 0 | Set exactly 1 for local testing only |
-| BIND_ADDR | 127.0.0.1 | Compose host interface |
-| HOST_PORT | 8097 | Compose published port |
+| Variable              | Default                                        | Purpose                                                                                                                                                                                                         |
+| --------------------- | ---------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| PUBLIC_BASE_URL       | http://localhost:8080                          | Mini App launch URL (HTTPS), magic links, cookie security and browser origin checks                                                                                                                             |
+| SESSION_SECRET        | Random at startup                              | HMAC key for tokens. Changing it invalidates sessions                                                                                                                                                           |
+| TELEGRAM_BOT_TOKEN    | Empty                                          | Enables long polling and verifies Mini App sign-ins                                                                                                                                                             |
+| ADMIN_TELEGRAM_IDS    | Empty                                          | Comma-separated numeric IDs                                                                                                                                                                                     |
+| AI_BASE_URL           | https://api.openai.com/v1                      | OpenAI-compatible base including version                                                                                                                                                                        |
+| AI_API_KEY            | Empty                                          | Enables model-assisted sorting, steps, search and artifacts                                                                                                                                                     |
+| AI_MODEL              | gpt-4o-mini                                    | Chat model with JSON mode                                                                                                                                                                                       |
+| AI_REASONING_EFFORT   | Empty                                          | Leave unset or blank to use the model default. Otherwise Noggin sends this value as `reasoning_effort`. For `gpt-6.2-sol`, use `low`, `medium`, `high` or `xhigh`. Use `none` only with models that support it. |
+| AI_TRANSCRIBE_MODEL   | Empty                                          | Enable audio transcription with a model and API key                                                                                                                                                             |
+| AI_MONTHLY_BUDGET_USD | 5                                              | Shared estimated spend ceiling per UTC month. Zero disables paid calls                                                                                                                                          |
+| AI_USD_PER_MILLION    | 1                                              | Estimated blended chat price per million tokens                                                                                                                                                                 |
+| PASSWORD_MANAGER_HINT | a password manager is the safe place for that. | End of the credential warning, optionally including a URL                                                                                                                                                       |
+| PORT                  | 8080                                           | Container or local service port                                                                                                                                                                                 |
+| DATA_DIR              | ./data                                         | SQLite and uploads. Compose sets /data                                                                                                                                                                          |
+| TZ                    | UTC                                            | Default IANA timezone. Example file uses America/Chicago                                                                                                                                                        |
+| DEV_LOGIN             | 0                                              | Set exactly 1 for local testing only                                                                                                                                                                            |
+| BIND_ADDR             | 127.0.0.1                                      | Compose host interface                                                                                                                                                                                          |
+| HOST_PORT             | 8097                                           | Compose published port                                                                                                                                                                                          |
 
 ## Data and limitations
 
@@ -118,7 +128,7 @@ One Node process serves the React PWA, [JSON API](docs/API.md), SSE and Telegram
 
 Noggin checks category names and examples, text, captions, edits, search terms and available transcripts for likely credentials before saving them. It rejects labels with values, likely API keys, bearer tokens, and suspicious strings near usernames. “Password reset email from bank” is an ordinary reminder and is allowed. The detector can miss secrets or flag innocent text. Photos have no OCR, and untranscribed audio cannot be scanned. Never send credentials. Telegram receives messages before the bot can request deletion.
 
-Without a key the app uses English heuristics. With a key it sends eligible text and search terms to the configured provider. Audio is sent only with a transcription model. The monthly estimate uses the configured token rate plus $0.006 per estimated audio minute at 240 KB/minute. Usage can differ from invoices. In-flight requests may exceed the cap. Noggin switches to local rules at the limit and attempts one Telegram alert to admins per month. Set a provider-side spending limit for billing enforcement.
+Without a key the app uses English heuristics. With a key it sends eligible text and search terms to the configured provider. For artifacts, this includes descriptions and, for edit instructions, the current widget and the requested change. Type selection and direct controls work locally. Audio is sent only with a transcription model. The monthly estimate uses the configured token rate plus $0.006 per estimated audio minute at 240 KB/minute. Usage can differ from invoices. In-flight requests may exceed the cap. Noggin switches to local rules at the limit and attempts one Telegram alert to admins per month. Set a provider-side spending limit for billing enforcement.
 
 Link previews contact public websites, validate each destination and redirect, pin DNS resolutions and cap downloads at 1 MiB each. Missing metadata falls back to the original link. Playback depends on browser codec support. The app requires a connection. The service worker keeps incoming shares temporarily in memory and does not cache private data.
 
@@ -139,6 +149,8 @@ Run `npm run screenshots -- --categories` to exercise category management, filte
 Run `npm run screenshots -- --home` to check Inbox ordering and category filtering, then save 390 × 844 Inbox screenshots and Telegram Home mockups at 1× scale.
 
 Run `npm run screenshots -- --miniapp` to exercise the vendored SDK with a simulated Telegram bridge and signed demo launches. It checks auto-login, navigation, haptics, theme changes and viewport handling, then saves [light](screenshots-review/miniapp-light.png) and [dark](screenshots-review/miniapp-dark.png) previews at 390 × 844.
+
+Run `npm run screenshots -- --artifacts` and `npm run screenshots -- --artifacts --miniapp` for the [artifact list](screenshots-review/artifact-list-light.png), creation sheet and five detail views in both themes at 2×.
 
 Nunito and Fraunces are bundled locally via Fontsource. The character and scenery are SVG components. Regenerate PWA icons after artwork changes with `npx tsx scripts/icons.jsx`.
 

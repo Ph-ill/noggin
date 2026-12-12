@@ -1,4 +1,4 @@
-export const kinds = [
+export const captureKinds = [
   "link",
   "video",
   "shopping",
@@ -9,6 +9,7 @@ export const kinds = [
   "note",
   "heard",
 ];
+export const kinds = [...captureKinds, "artifact"];
 export function sensitive(text = "") {
   const s = text.normalize("NFKC").replace(/[\u200b-\u200f]/g, "");
   if (
@@ -233,6 +234,7 @@ export function parseQuery(input) {
   if (period) q = q.replace(period, "");
   let kind;
   for (const [k, re] of Object.entries({
+    artifact: /\bartifacts?\b/,
     shopping: /\b(?:shopping|groceries|grocery)(?: list)?\b/,
     contact: /\b(?:contacts?|numbers?|phones?|emails?)\b/,
     recipe: /\brecipes?\b/,

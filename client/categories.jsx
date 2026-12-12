@@ -8,7 +8,7 @@ import {
   Plus,
   Trash2,
 } from "lucide-react";
-import { categories, palette, locationOf } from "../shared/inbox";
+import { canMove, categories, palette, locationOf } from "../shared/inbox";
 import "./categories.css";
 
 const emojis = [
@@ -326,7 +326,7 @@ export function MovePicker({ item, app }) {
   const [busy, working] = useState(false);
   if (!item) return <p>That item is no longer here.</p>;
   const { category } = locationOf(tree, item);
-  const visible = tree.filter((c) => !c.archived);
+  const visible = tree.filter((c) => !c.archived && canMove(item, c));
   function option(c) {
     const selected = c.id === category?.id;
     async function move() {
@@ -371,7 +371,9 @@ export function MovePicker({ item, app }) {
       <div className="grip" />
       <h2>Move to…</h2>
       <p className="move-hint">
-        A new type rebuilds details from the text. You can undo the move.
+        {item.artifact
+          ? "Moving keeps your artifact and its progress."
+          : "A new type rebuilds details from the text. You can undo the move."}
       </p>
       <div className="move-options">
         {visible.map((c) => (

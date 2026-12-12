@@ -19,31 +19,33 @@ Every other API call requires an approved user and one of these credentials. The
 
 ## Endpoints
 
-| Method and route | Request and result |
-| --- | --- |
-| GET /me | Current user with id, name, status, admin and settings |
-| PATCH /me | Partial settings object. Returns the updated user |
-| DELETE /session | Revokes the current session and clears the cookie. Returns `{"ok":true}` |
-| GET /events | SSE stream. Each `data: changed` means refetch items, categories and settings. Heartbeats are comments. Reconnect after interruptions |
-| GET /categories | Ordered array of the current user’s categories with nested subcategories, including hidden entries |
-| GET /categories/:id | One category or subcategory |
-| POST /categories | Create a category or subcategory. Returns HTTP 201 with `{category, undo}` |
-| PATCH /categories/:id | Update, reorder, hide or restore. Returns `{category, undo?}` |
-| DELETE /categories/:id | Delete a custom branch and reassign its items. Returns `{undo}` |
-| GET /items | Array of all items, newest first, including archived items |
-| GET /items?kind=recipe&q=pasta | Optional exact kind filter and/or plain-language query up to 500 characters. Full-text matches ordered by FTS5 rank. Time filters use the account timezone and Monday weeks |
-| GET /items?categoryId=recipe&subcategoryId=child-id | Optional exact location filters, combinable with `kind` and `q`. A parent filter alone includes all its children |
-| POST /items | Create a capture, returning HTTP 201 with item and undo |
-| GET /items/:id | Single item |
-| PATCH /items/:id | Apply the fields or one action below. Returns the changed item and optional undo |
-| DELETE /items/:id | Remove an item. Returns undo |
-| GET /items/:id/attachment | Original bytes or stored preview image, with detected Content-Type. Supports single byte ranges and HTTP 206 |
-| GET /lists/shopping | Active shopping entries with id, text, checked and parent item ID in `item` |
-| GET /lists/todo | Active task objects, including checked tasks with state done |
-| POST /lists/shopping/clear | Remove checked entries. Archive exhausted shopping captures |
-| POST /lists/todo/clear | Archive done tasks |
-| POST /choose | Select a task with preference for short tasks. Returns item and undo |
-| POST /undo/:id | Restore the prior state of an item, list or category mutation, once within ten minutes. Returns `{}` |
+| Method and route                                    | Request and result                                                                                                                                                          |
+| --------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| GET /me                                             | Current user with id, name, status, admin and settings                                                                                                                      |
+| PATCH /me                                           | Partial settings object. Returns the updated user                                                                                                                           |
+| DELETE /session                                     | Revokes the current session and clears the cookie. Returns `{"ok":true}`                                                                                                    |
+| GET /events                                         | SSE stream. Each `data: changed` means refetch items, categories and settings. Heartbeats are comments. Reconnect after interruptions                                       |
+| GET /categories                                     | Ordered array of the current user’s categories with nested subcategories, including hidden entries                                                                          |
+| GET /categories/:id                                 | One category or subcategory                                                                                                                                                 |
+| POST /categories                                    | Create a category or subcategory. Returns HTTP 201 with `{category, undo}`                                                                                                  |
+| PATCH /categories/:id                               | Update, reorder, hide or restore. Returns `{category, undo?}`                                                                                                               |
+| DELETE /categories/:id                              | Delete a custom branch and reassign its items. Returns `{undo}`                                                                                                             |
+| GET /items                                          | Array of all items, newest first, including archived items                                                                                                                  |
+| GET /items?kind=recipe&q=pasta                      | Optional exact kind filter and/or plain-language query up to 500 characters. Full-text matches ordered by FTS5 rank. Time filters use the account timezone and Monday weeks |
+| GET /items?categoryId=recipe&subcategoryId=child-id | Optional exact location filters, combinable with `kind` and `q`. A parent filter alone includes all its children                                                            |
+| POST /items                                         | Create a capture, returning HTTP 201 with item and undo                                                                                                                     |
+| POST /artifacts                                     | Create an artifact from a description, a manual draft or a complete widget. Returns HTTP 201 with item, undo and fallback                                                   |
+| POST /items/:id/actions                             | Apply an artifact action, instruction or ordered edit batch. Returns item and optional undo                                                                                 |
+| GET /items/:id                                      | Single item                                                                                                                                                                 |
+| PATCH /items/:id                                    | Apply the fields or one action below. Returns the changed item and optional undo                                                                                            |
+| DELETE /items/:id                                   | Remove an item. Returns undo                                                                                                                                                |
+| GET /items/:id/attachment                           | Original bytes or stored preview image, with detected Content-Type. Supports single byte ranges and HTTP 206                                                                |
+| GET /lists/shopping                                 | Active shopping entries with id, text, checked and parent item ID in `item`                                                                                                 |
+| GET /lists/todo                                     | Active task objects, including checked tasks with state done                                                                                                                |
+| POST /lists/shopping/clear                          | Remove checked entries. Archive exhausted shopping captures                                                                                                                 |
+| POST /lists/todo/clear                              | Archive done tasks                                                                                                                                                          |
+| POST /choose                                        | Select a task with preference for short tasks. Returns item and undo                                                                                                        |
+| POST /undo/:id                                      | Restore the prior state of an item, list or category mutation, once within ten minutes. Returns `{}`                                                                        |
 
 `GET /healthz` outside the prefix is public and returns HTTP 200 with `{"ok":true}`.
 
@@ -51,7 +53,7 @@ Every other API call requires an approved user and one of these credentials. The
 
 An item's `kind` determines its behaviour and derived fields. Its `categoryId` selects a top-level category of that kind. An optional `subcategoryId` selects a child of that parent. For example, a shopping list moved to a custom shopping category keeps its checked entries and stays in `GET /lists/shopping`. Display names, emoji, colours and order can change independently of the kind. Use IDs for references.
 
-Every user starts with nine built-ins whose IDs equal their kinds. `GET /categories` returns parents in display order, each with a `subcategories` array in display order. Children have `parentId` instead of `subcategories`. Both levels have `id`, `kind`, `builtIn`, `name`, `emoji`, `color`, `description` and `archived`. For example, send this body to `POST /categories` to add a child to Recipes.
+Every user starts with ten built-ins whose IDs equal their kinds. `GET /categories` returns parents in display order, each with a `subcategories` array in display order. Children have `parentId` instead of `subcategories`. Both levels have `id`, `kind`, `builtIn`, `name`, `emoji`, `color`, `description` and `archived`. For example, send this body to `POST /categories` to add a child to Recipes.
 
 ```json
 {
@@ -66,18 +68,18 @@ Every user starts with nine built-ins whose IDs equal their kinds. `GET /categor
 
 Use the returned `category.id` as the child ID. To create a top-level category, omit `parentId` and optionally supply `kind` (default `note`). Children inherit the parent's kind. Neither field can change after creation. The server assigns `id` and `builtIn`.
 
-| POST or PATCH field | Rules |
-| --- | --- |
-| name | Required on create. Trimmed, 1–40 UTF-16 code units, unique among siblings ignoring case. Control characters, `>` and `›` are reserved |
-| emoji | One Unicode emoji, including supported sequences. Defaults to 📁 |
-| color | Hex string `#RRGGBB`. Defaults to the parent’s colour or violet for a new parent |
-| description | Optional sorting examples up to 160 UTF-16 code units. Send an empty string to clear |
-| archived | Boolean. Defaults to false. Set true to hide a category, false to restore |
-| position | Zero-based destination index among all siblings, including hidden ones. Omit to append on create or retain order on edit |
+| POST or PATCH field | Rules                                                                                                                                  |
+| ------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
+| name                | Required on create. Trimmed, 1–40 UTF-16 code units, unique among siblings ignoring case. Control characters, `>` and `›` are reserved |
+| emoji               | One Unicode emoji, including supported sequences. Defaults to 📁                                                                       |
+| color               | Hex string `#RRGGBB`. Defaults to the parent’s colour or violet for a new parent                                                       |
+| description         | Optional sorting examples up to 160 UTF-16 code units. Send an empty string to clear                                                   |
+| archived            | Boolean. Defaults to false. Set true to hide a category, false to restore                                                              |
+| position            | Zero-based destination index among all siblings, including hidden ones. Omit to append on create or retain order on edit               |
 
-There are at most 40 parents including the nine built-ins and 12 children per parent. Hidden entries count toward the limits. Hide a branch to exclude it from category chips, automatic custom sorting, Move and Telegram Home. This does not archive the captures. Item reads, including explicit location filters, still return them. A hidden built-in remains the fallback for its kind. Credentials detected in names or examples are rejected with 422. When classification is enabled, [sorting limits](../README.md#sorting-and-upgrades) apply to the category data shared with the model.
+There are at most 40 parents including the ten built-ins and 12 children per parent. Hidden entries count toward the limits. Hide a branch to exclude it from category chips, automatic custom sorting, Move and Telegram Home. This does not archive the captures. Item reads, including explicit location filters, still return them. A hidden built-in remains the fallback for its kind. Credentials detected in names or examples are rejected with 422. When classification is enabled, [sorting limits](../README.md#sorting-and-upgrades) apply to the category data shared with the model.
 
-**Assigning items.** JSON and multipart `POST /items` accept `categoryId` and `subcategoryId`, as does JSON `PATCH /items/:id`. For example, send `{"categoryId":"recipe","subcategoryId":"child-id"}`. A child ID alone implies its parent. Sending only a parent ID clears the child. To stay in the same parent and clear the child, PATCH `{"subcategoryId":null}`. An explicit destination sets the kind and bypasses automatic sorting. Any explicit kind must agree. Nonexistent or foreign IDs return 404. Mismatched paths and assignments to hidden destinations return 400. A move across kinds rebuilds derived fields from the body and preserves the item ID, creation time, attachment, pin and archive flags.
+**Assigning items.** JSON and multipart `POST /items` accept `categoryId` and `subcategoryId`, as does JSON `PATCH /items/:id`. For example, send `{"categoryId":"recipe","subcategoryId":"child-id"}`. A child ID alone implies its parent. Sending only a parent ID clears the child. To stay in the same parent and clear the child, PATCH `{"subcategoryId":null}`. An explicit destination sets the kind and bypasses automatic sorting. Any explicit kind must agree. Nonexistent or foreign IDs return 404. Mismatched paths and assignments to hidden destinations return 400. Artifacts can move only between artifact categories. For other items, a move across kinds rebuilds derived fields from the body and preserves the item ID, creation time, attachment, pin and archive flags.
 
 **Deletion and Undo.** Confirm deletion in the client before calling DELETE. Built-ins can be hidden but cannot be deleted. Deleting a child moves its items up to its parent. Deleting a custom parent removes its children and moves all affected items to the built-in category of the same kind, including archived items. The tree and item updates are atomic. POST the owner’s undo token to `/undo/:id` within ten minutes. A conflicting category edit, changed item or dangling assignment blocks the entire Undo with 409. Refetch categories and items after mutations.
 
@@ -87,7 +89,7 @@ There are at most 40 parents including the nine built-ins and 12 children per pa
 
 For text, POST a JSON object like `{"body":"milk, eggs and bread"}`. For media, send multipart form data with one `file` up to 20 MiB and optional `body`. Supported inputs include JPEG, PNG, WebP, GIF, AVIF, HEIC, MP3, MP4/M4A, Ogg/Opus, WAV, WebM, AAC and FLAC. A body is required without media and is limited to 20,000 characters. Either format accepts optional `kind` to override classification.
 
-Kinds are `link`, `video`, `shopping`, `recipe`, `contact`, `task`, `ai_snippet`, `note` and `heard`. An example creation response follows.
+Explicit capture kinds are `link`, `video`, `shopping`, `recipe`, `contact`, `task`, `ai_snippet`, `note` and `heard`. With no explicit kind or category, `POST /items` can also create an `artifact` from text or an audio transcript for a request such as “make a morning routine with timers”. For audio, only the transcript is checked for intent. A match saves just the artifact and discards the recording. Use the artifact endpoint to choose a widget explicitly. An example task creation response follows.
 
 ```json
 {
@@ -109,24 +111,78 @@ Kinds are `link`, `video`, `shopping`, `recipe`, `contact`, `task`, `ai_snippet`
 
 Missing `archived`, `pinned`, `short`, and `checked` flags mean false. Links may have url and description. Contacts can supply phone and email. Recipes contain ingredients and steps as string arrays. Shopping entries and tiny task steps have id, text and checked. File metadata has id, mime, ext and audio. Download by **item ID**. Mutations can affect other items, such as the next task. Refresh lists after writing.
 
-| PATCH field | Behavior |
-| --- | --- |
-| body | Replace text, preserving current kind by default and rebuilding derived fields |
-| kind | Reclassify with an explicit type. A change of type without a destination uses the corresponding built-in category |
-| categoryId, subcategoryId | Move to a visible category or child as described under [Categories](#categories) |
-| pinned, archived | Boolean flags |
-| minutes | Task estimate, integer 1–1440 |
-| entry | Toggle this shopping entry ID on its parent |
-| step | Toggle a zero-based tiny step index |
-| action | One of now, next, later, done, toggle, skip, stuck, resume or ingredients |
+| PATCH field               | Behavior                                                                                                          |
+| ------------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| body                      | Replace text, preserving current kind by default and rebuilding derived fields                                    |
+| kind                      | Reclassify with an explicit type. A change of type without a destination uses the corresponding built-in category |
+| categoryId, subcategoryId | Move to a visible category or child as described under [Categories](#categories)                                  |
+| pinned, archived          | Boolean flags                                                                                                     |
+| minutes                   | Task estimate, integer 1–1440                                                                                     |
+| entry                     | Toggle this shopping entry ID on its parent                                                                       |
+| step                      | Toggle a zero-based tiny step index                                                                               |
+| action                    | One of now, next, later, done, toggle, skip, stuck, resume or ingredients                                         |
 
 `stuck` produces 3–5 tiny steps and starts a five-minute interval when `short` is true. Otherwise the timer uses `minutes`. Count down from `started` without marking the task failed. `resume` restarts the estimate. `skip` rotates the task. `ingredients` creates and returns a shopping capture. An empty mutation can omit the undo token. Clear requests return an undo token when anything changes.
 
 Settings accept `theme` (system, light or dark), `nudges` (0, 1, 3 or 5), `quietStart` and `quietEnd` (24-hour HH:MM), and `timezone` (IANA name). For example, PATCH /me with
 
 ```json
-{"theme":"dark","nudges":1,"quietStart":"21:00","quietEnd":"08:00","timezone":"America/Chicago"}
+{
+  "theme": "dark",
+  "nudges": 1,
+  "quietStart": "21:00",
+  "quietEnd": "08:00",
+  "timezone": "America/Chicago"
+}
 ```
+
+## Artifacts
+
+`GET /items?kind=artifact` lists your artifacts. Add `&q=boxes` to search the indexed title and plain-text summary, including entries and cells. Use `GET /items/:id` for one item. Each has `kind: "artifact"`, a server-generated ID and revision, `title`, derived `body`, the validated `artifact` and a server-managed `progress` object. Render every string as text. The Mini App opens `/?artifact=<id>` through the usual sign-in flow. The ID grants no access.
+
+### Create
+
+Send **one** of these bodies to `POST /artifacts`. Each accepts optional `categoryId` and `subcategoryId` fields for a visible artifact category.
+
+- `{"description":"Make a two-step morning routine and pin it"}` requests generation. The description limit is 20,000 characters. A trailing “pin it” or “and pin” requests pinning. AI calls, including a retry after invalid output, share the monthly budget. Without a usable result, including descriptions over the provider’s 12,000-character limit, `fallback` is true and the item is a local checklist.
+- `{"type":"tracker","title":"Little things","items":"Water 8 cups, Read 10 pages"}` builds locally. Optional `items` is a string up to 10,000 characters separated by commas or new lines. Use `Stretch 2 min` for durations, `Name: Jo` for fields and `Model | Price\nBreeze | $80` for a table.
+- `{"artifact":{"type":"checklist","title":"Moving","sections":[{"title":"Today","items":[{"text":"Boxes","done":false}]}]},"pinned":true}` supplies a complete widget. The `pinned` flag is optional.
+
+Every widget requires a `type` and a `title` of 1–100 characters. Unknown properties, supplied IDs and invalid shapes are rejected. Text is trimmed and control characters are stripped. Labels and section titles allow 60 characters, item and step text 160. Numeric inputs are integers.
+
+| Type      | Additional widget fields                                                                                                      |
+| --------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| checklist | `sections` (1–12). Each has an optional `title` and an `items` array of `{text,done}` with boolean done. Up to 60 items total |
+| packing   | Same as checklist, with optional `qty` (1–999) per item                                                                       |
+| tracker   | `counters` (1–12) of `{label,count,target?,unit?}`. Count 0–999999, target 1–999999, unit up to 24 characters                 |
+| table     | `columns` (1–12 labels) and `rows` (1–16 arrays of text cells up to 100 characters). Each row matches the column count        |
+| routine   | `steps` (1–30) of `{text,seconds?}`. Durations are 1–86400 seconds                                                            |
+| card      | `fields` (1–12) of `{label,value}`. Values allow 0–500 characters                                                             |
+| poll      | The title is the question. `options` holds 2–12 strings of up to 160 characters each                                          |
+
+### Interact and edit
+
+Send `{"op":"tick","index":0}` to `POST /items/:id/actions`. Indices are zero-based. List indices count items across sections in order. Clients can send the item's current `revision` as the raw `If-Match` header. A stale revision returns 409. Refetch on conflict or an SSE change.
+
+| Widget             | Actions                                                                                                                          |
+| ------------------ | -------------------------------------------------------------------------------------------------------------------------------- |
+| Checklist, packing | `tick` toggles the item at `index`                                                                                               |
+| Tracker            | `increment` or `decrement` with `index`. `reset` clears all counts                                                               |
+| Table              | `star` with row `index` toggles `progress.pick`                                                                                  |
+| Routine            | `start` starts or resumes, `pause` holds, `next` advances or finishes, `back` returns one step, `reset` returns to the beginning |
+| Poll               | `vote` with option `index` toggles the private `progress.vote` and clears the random pick. `pick` sets a random `progress.pick`  |
+| Card               | `set_field` with `index` and `value` changes one field                                                                           |
+
+Routine `progress.current` is the step index, or the number of steps when finished. `elapsed` holds milliseconds accumulated before the current run. Add the time since `started_at` (Unix milliseconds) when non-null. Subtract this total from the step duration and clamp at zero. The user decides when to advance.
+
+The same endpoint accepts `{"instruction":"add book van"}` (up to 2,000 characters) or a single edit or an atomic batch like `{"operations":[{"op":"add_section","title":"Kitchen"},{"op":"add_item","text":"Kettle"}]}`. Batches contain 1–12 edits applied in order. AI can propose only these edits. The server validates the resulting widget before saving.
+
+- `rename` takes `title`. `remove_item` takes `index` for any widget.
+- `add_section` takes `title` for lists. `check` and `uncheck` take an item `index`.
+- `add_item` takes `text`. Lists accept a `section` index (defaults to the last section), packing accepts `qty`, routines accept `seconds`, and polls append the text as an option.
+- `add_counter` takes the counter properties. `add_row` takes `cells`. `add_field` takes `label` and `value`. `set_field` works in batches too.
+
+`PATCH /items/:id` accepts `pinned`, `archived`, `categoryId` and `subcategoryId` on artifacts. Artifacts can only move within the artifact kind. Pinning updates that artifact’s Telegram message independently of Home. Use `DELETE /items/:id` and `POST /undo/:id` as for other items. Telegram delivery is asynchronous.
 
 ## Failures
 

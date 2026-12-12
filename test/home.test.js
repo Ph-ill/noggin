@@ -14,6 +14,7 @@ const order = [
   "heard",
   "video",
   "ai_snippet",
+  "artifact",
 ];
 const labels = order.map((key) => {
   const [name, icon] = categories[key];

@@ -2,54 +2,16 @@ import { randomBytes } from "node:crypto";
 import { signedLaunch } from "./telegram-fixture.js";
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { once } from "node:events";
 import { DatabaseSync } from "node:sqlite";
 import { provider } from "../server/providers.js";
-import { createService } from "../server/service.js";
-import { createApp } from "../server/http.js";
+import { setup } from "./api-fixture.js";
+import { defaults } from "../shared/inbox.js";
 import { createBot } from "../server/bot.js";
 
 const image = Buffer.from(
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
   "base64",
 );
-async function setup(t, extra = {}) {
-  const env = {
-    DATA_DIR: mkdtempSync(tmpdir() + "/noggin"),
-    ADMIN_TELEGRAM_IDS: "1,2",
-    ...extra,
-  };
-  const service = createService(env);
-  const app = createApp(service, env);
-  const server = app.listen(0, "127.0.0.1");
-  await once(server, "listening");
-  t.after(() => {
-    server.closeAllConnections();
-    server.close();
-    service.close();
-    rmSync(env.DATA_DIR, { recursive: true });
-  });
-  const tokens = { 1: service.issue(1), 2: service.issue(2) };
-  const base = "http://127.0.0.1:" + server.address().port;
-  async function api(user, path, method = "GET", body, status = 200) {
-    const form = body instanceof FormData;
-    const response = await fetch(base + "/api/v1" + path, {
-      method,
-      headers: {
-        Authorization: "Bearer " + tokens[user],
-        ...(!form && { "Content-Type": "application/json" }),
-      },
-      body: form ? body : JSON.stringify(body),
-    });
-    assert.equal(response.status, status, method + " " + path);
-    return response.headers.get("content-type")?.includes("json")
-      ? response.json()
-      : Buffer.from(await response.arrayBuffer());
-  }
-  return { api, service, base, env, app };
-}
 test("API isolates read, mutation, search, deletion, lists, undo and downloads", async (t) => {
   const { api } = await setup(t);
   const f = new FormData();
@@ -772,7 +734,7 @@ test("category API groups, reorders, hides and restores safely, with owner-only 
     400,
   );
   await api(1, "/categories/note", "DELETE", undefined, 400);
-  assert.equal((await api(2, "/categories")).length, 9);
+  assert.equal((await api(2, "/categories")).length, defaults.length);
   for (const key of [parent.id, child.id]) {
     for (const method of ["GET", "DELETE", "PATCH"])
       await api(
@@ -933,7 +895,7 @@ test("Telegram rejects forged category callbacks, moves, reply prompts and undo 
   });
   assert.equal(a.get(mine.id).revision, mine.revision);
   assert.equal(b.get(other.id).revision, other.revision);
-  assert.equal(b.categories().length, 9);
+  assert.equal(b.categories().length, defaults.length);
 });
 
 test("web and chat category updates refresh the same pinned Home", async (t) => {

@@ -1,4 +1,4 @@
-import { categories, palette } from "../shared/inbox.js";
+import { canMove, categories, palette } from "../shared/inbox.js";
 import { ensure } from "./service.js";
 
 const button = (text, ...parts) => ({ text, callback_data: parts.join(":") });
@@ -112,11 +112,11 @@ function confirm(s, key) {
 }
 
 function picker(s, key, parentId) {
-  s.get(key);
+  const item = s.get(key);
   const rows = [];
   if (parentId) {
     const parent = s.category(parentId);
-    ensure(!parent.archived && !parent.parentId);
+    ensure(!parent.archived && !parent.parentId && canMove(item, parent));
     rows.push(
       [button(label(parent) + " only", "place", key, parentId)],
       ...pairs(
@@ -131,7 +131,7 @@ function picker(s, key, parentId) {
       ...pairs(
         s
           .categories()
-          .filter((c) => !c.archived)
+          .filter((c) => !c.archived && canMove(item, c))
           .map((c) =>
             c.subcategories.some((x) => !x.archived)
               ? button(label(c) + " ›", "move", key, c.id)
@@ -142,7 +142,9 @@ function picker(s, key, parentId) {
     );
   }
   return [
-    "Where should this go?\nChanging type rebuilds details from the text. You can undo the move.",
+    item.artifact
+      ? "Where should this artifact go?"
+      : "Where should this go?\nChanging type rebuilds details from the text. You can undo the move.",
     rows,
   ];
 }
@@ -174,6 +176,10 @@ export async function categoryChat({
   async function move(key, categoryId, subcategoryId) {
     ensure(key, "Reply to a saved item to move it.");
     const result = await s.patch(key, { categoryId, subcategoryId });
+    if (result.item.artifact)
+      return show(
+        "Moved to " + label(s.category(subcategoryId || categoryId)) + ".",
+      );
     await detail(result.item, result.undo, "Moved");
     return true;
   }
@@ -238,13 +244,13 @@ export async function categoryChat({
     const parent = s.category(a).parentId;
     return show(...manager(s, parent, s.deleteCategory(a).undo));
   }
-  if (action || (prompt && !prompt.key)) return false;
+  if (action || (prompt && !prompt.key && !prompt.artifact)) return false;
 
   // Give an explicit move precedence over the bot's reply-to-edit shortcut.
   const target = cmd === "move" ? arg : raw.match(/^move this to (.+)$/i)?.[1];
   if (target !== undefined) {
     const key = replying
-      ? prompt?.key || s.bot("original" + replying)
+      ? prompt?.key || prompt?.artifact || s.bot("original" + replying)
       : s.bot("lastItem");
     if (!target) {
       ensure(key, "Reply to a saved item to move it.");
@@ -259,7 +265,7 @@ export async function categoryChat({
       dest.parentId ? dest.id : undefined,
     );
   }
-  if (prompt?.key) return false;
+  if (prompt?.key || prompt?.artifact) return false;
   if (/^what categories do i have\??$/i.test(raw)) return show(...manager(s));
   // A plain "new category …" can be the start of a note. Require an
   // explicit naming phrase or the emoji shorthand for that form.

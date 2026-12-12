@@ -1,4 +1,5 @@
-import { kinds, local } from "./parse.js";
+import { artifactBot } from "./artifact-bot.js";
+import { captureKinds, local } from "./parse.js";
 import { ensure } from "./service.js";
 import { createHash } from "node:crypto";
 import { categoryChat } from "./category-chat.js";
@@ -24,6 +25,8 @@ const commands = {
   list: "Your lists",
   shop: "Shopping list",
   todo: "To-do list",
+  make: "Create an interactive artifact",
+  artifact: "Make a list, tracker, poll or more",
   find: "Search your captures",
   recent: "Open your inbox",
   categories: "Arrange your categories",
@@ -49,7 +52,7 @@ const menu = [
   [btn("Open Noggin ↗", "login")],
 ];
 const help =
-  "Send anything to save it. Try “milk, bread and eggs” or “call Sam”. Ask “Sam’s number” or “what should I do now?”\n\nSee your latest captures by category with /home. Reply to a saved note to edit it. Tap Move to give it a new home. Arrange your categories with /categories.";
+  "Send anything to save it. Try “milk, bread and eggs” or “call Sam”. Ask “Sam’s number” or “what should I do now?”\n\nSee your latest captures by category with /home. Reply to a saved note to edit it. Tap Move to give it a new home. Arrange your categories with /categories.\n\n🧩 Try /make (or /artifact), or send “make a packing list for the beach and pin it”. Reply to the artifact to change it.";
 const controls = (id) => [
   [
     btn("✓ Done", "done:" + id),
@@ -334,6 +337,16 @@ export function createBot(service, env, call) {
       message_id: mid,
       disable_notification: true,
     });
+  const artifacts = artifactBot({
+    service,
+    call,
+    send,
+    edit,
+    pin,
+    appUrl,
+    btn,
+    chunks,
+  });
   async function updateHome(id, { kind, page, repin } = {}) {
     if (id.startsWith("dev-") || service.user(id)?.status !== "approved")
       return;
@@ -422,6 +435,10 @@ export function createBot(service, env, call) {
     const cb = update.callback_query,
       m = cb?.message || update.message,
       from = cb?.from || m?.from;
+    if (cb)
+      await call("answerCallbackQuery", { callback_query_id: cb.id }).catch(
+        () => {},
+      );
     if (
       !m ||
       m.chat.type !== "private" ||
@@ -430,16 +447,12 @@ export function createBot(service, env, call) {
     )
       return;
     const id = String(from.id),
-      mid = cb && !cb.data.startsWith("inspect:") ? m.message_id : undefined;
+      mid = cb && !cb.data?.startsWith("inspect:") ? m.message_id : undefined;
     const say = (...args) => send(id, ...args);
     const reply = (...args) => (mid ? edit(id, mid, ...args) : say(...args));
     const raw = (cb ? "" : m.text || m.caption || "").trim();
     const [action, a, b, c] = cb?.data?.split(":") || [];
     try {
-      if (cb)
-        await call("answerCallbackQuery", { callback_query_id: cb.id }).catch(
-          () => {},
-        );
       service.check(raw);
       let u = service.user(id);
       if (/^\/start\b/.test(raw) && !u) {
@@ -472,7 +485,9 @@ export function createBot(service, env, call) {
         });
         s.bot("reply" + r.message_id, target);
       };
+      const media = m.voice || m.audio || m.photo?.at(-1) || m.document;
       async function detail(x, token, heading = "") {
+        if (x.kind === "artifact") return artifacts.open(id, x.id);
         const key = x.id;
         const rows = [
           [
@@ -560,7 +575,6 @@ export function createBot(service, env, call) {
         );
         s.bot("search" + (mid || r.message_id), query);
       }
-      const media = m.voice || m.audio || m.photo?.at(-1) || m.document;
       if (
         !media &&
         !m.forward_origin &&
@@ -576,11 +590,30 @@ export function createBot(service, env, call) {
           prompt,
           mid,
           ask,
-          reply,
+          // Keep the live widget intact while the picker is open.
+          reply:
+            action === "move" && s.bot("reply" + mid)?.artifact ? say : reply,
           detail,
           edit: (message, ...args) => edit(id, message, ...args),
           replying: m.reply_to_message?.message_id,
         }))
+      )
+        return;
+      const detect = !m.forward_origin && !prompt && !cb && !cmd;
+      if (
+        await artifacts.handle({
+          id,
+          s,
+          cb,
+          mid,
+          cmd,
+          arg,
+          prompt,
+          raw,
+          ask,
+          say,
+          detect: !media && detect,
+        })
       )
         return;
       const op = action || cmd;
@@ -715,6 +748,7 @@ export function createBot(service, env, call) {
         return await detail(s.get(a));
       if (action === "edit") {
         const x = s.get(a);
+        if (x.artifact) return await artifacts.open(id, a);
         for (let i = 0; i < x.body.length; i += 3500) {
           const r = await say(
             "<pre>" +
@@ -753,10 +787,14 @@ export function createBot(service, env, call) {
         s.get(a);
         return await reply(
           "Where should this go?",
-          chunks(kinds.map((k) => btn(label(k), "kind:" + a + ":" + k))),
+          chunks(captureKinds.map((k) => btn(label(k), "kind:" + a + ":" + k))),
         );
       }
       if (action === "delete") {
+        ensure(
+          s.get(a).kind !== "artifact",
+          "Use the bin on the artifact to remove it.",
+        );
         const r = s.remove(a);
         return await reply("Removed.", undo(r.undo));
       }
@@ -851,7 +889,14 @@ export function createBot(service, env, call) {
         ensure(media.file_size <= 20971520, "Please send a file under 20 MB.");
         buffer = await call("download", { file_id: media.file_id });
       }
-      const r = await s.capture({ body: raw, kind: prompt?.kind }, buffer);
+      const r = await s.capture(
+        { body: raw, kind: prompt?.kind },
+        buffer,
+        !!media && detect,
+      );
+      // Creation already queued the live card. Opening it again would resend it.
+      if (r.item.kind === "artifact")
+        return await artifacts.flush(id, r.item.id);
       s.bot("original" + m.message_id, r.item.id);
       return await detail(
         r.item,

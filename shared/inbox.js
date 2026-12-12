@@ -9,6 +9,7 @@ export const categories = {
   heard: ["Heard", "👂"],
   video: ["Videos", "🎬"],
   ai_snippet: ["AI bits", "🤖"],
+  artifact: ["Artifacts", "🧩"],
 };
 
 export const palette = [
@@ -25,13 +26,18 @@ export const defaults = Object.entries(categories).map(
     kind,
     name,
     emoji,
-    color: palette[[0, 1, 2, 3, 4, 1, 3, 5, 0][i]],
+    color: palette[[0, 1, 2, 3, 4, 1, 3, 5, 0, 1][i]],
     builtIn: true,
     archived: false,
     description: "",
     subcategories: [],
   }),
 );
+
+// A type change rebuilds an ordinary capture from text. Widgets need their own schema.
+export function canMove(item, category) {
+  return (item.kind === "artifact") === (category.kind === "artifact");
+}
 
 export function locationOf(tree, item) {
   const parent = tree.find((c) => c.id === (item.categoryId ?? item.kind));

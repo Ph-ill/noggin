@@ -14,6 +14,7 @@ const { chromium } = await import("playwright");
 const dir = "screenshots-review";
 const miniAppOnly = process.argv.includes("--miniapp");
 const categoriesOnly = process.argv.includes("--categories");
+const artifactsOnly = process.argv.includes("--artifacts");
 const homeOnly = process.argv.includes("--home");
 mkdirSync(dir, { recursive: true });
 const env = {
@@ -54,6 +55,159 @@ const server = createApp(service, env).listen(0, "127.0.0.1");
 await once(server, "listening");
 const base = "http://127.0.0.1:" + server.address().port;
 let browser;
+async function artifactReview(page, colorScheme, shot, s, fragment) {
+  const seed = async (artifact) => (await s.createArtifact({ artifact })).item;
+  const poll = await seed({
+    type: "poll",
+    title: "Friday night dinner?",
+    options: ["Tacos", "Pizza", "Dumplings"],
+  });
+  await s.mutateArtifact(poll.id, { op: "vote", index: 1 });
+  await s.mutateArtifact(poll.id, { op: "pick" });
+  const table = await seed({
+    type: "table",
+    title: "A vacuum for the flat",
+    columns: ["Model", "Price", "Run time"],
+    rows: [
+      ["Breeze", "$179", "35 min"],
+      ["Willow", "$220", "50 min"],
+      ["Pico", "$145", "25 min"],
+    ],
+  });
+  await s.mutateArtifact(table.id, { op: "star", index: 1 });
+  const routine = await seed({
+    type: "routine",
+    title: "Gentle mornings",
+    steps: [
+      { text: "Drink a glass of water" },
+      { text: "Stretch by the window", seconds: 180 },
+      { text: "Put the kettle on", seconds: 60 },
+    ],
+  });
+  await s.mutateArtifact(routine.id, { op: "next" });
+  const running = await s.mutateArtifact(routine.id, { op: "start" });
+  const tracker = await seed({
+    type: "tracker",
+    title: "Little daily things",
+    counters: [
+      { label: "Water", count: 5, target: 8, unit: "glasses" },
+      { label: "Stretching", count: 4, target: 10, unit: "min" },
+      { label: "Reading", count: 16, target: 20, unit: "pages" },
+    ],
+  });
+  const checklist = await seed({
+    type: "checklist",
+    title: "Moving house",
+    sections: [
+      {
+        title: "This week",
+        items: [
+          { text: "Collect boxes", done: true },
+          { text: "Book the van", done: true },
+          { text: "Change my address", done: false },
+        ],
+      },
+      {
+        title: "Moving day",
+        items: [
+          { text: "Pack the kettle last", done: false },
+          { text: "Take a photo of the meter", done: false },
+          { text: "Water the plants", done: false },
+        ],
+      },
+    ],
+  });
+  await s.patch(checklist.id, { pinned: true });
+  const prefix = fragment ? "artifact-miniapp-" : "artifact-";
+  if (fragment) {
+    await page.goto(base + "/?artifact=" + checklist.id + "#" + fragment);
+    await page.locator(".widget-checklist").waitFor();
+    await page.evaluate(() =>
+      Telegram.WebView.receiveEvent("safe_area_changed", {
+        top: 12,
+        bottom: 16,
+      }),
+    );
+    await page.evaluate(() =>
+      Telegram.WebView.receiveEvent("back_button_pressed"),
+    );
+  } else await page.goto(base + "/?review=1#inbox/artifact");
+  await shot(prefix + "list", null, ".artifactlist .itemrow");
+  await page.getByText("New artifact").click();
+  await shot(prefix + "new", null, "dialog");
+  await page.getByLabel("Close", { exact: true }).click();
+  for (const x of [checklist, tracker, table, poll, routine]) {
+    const type = x.artifact.type;
+    if (type === "routine")
+      await page.clock.setFixedTime(
+        new Date(running.item.progress.started_at + 68000),
+      );
+    await shot(
+      prefix + type,
+      "item/" + x.id + "/inbox/artifact",
+      ".widget-" + type,
+    );
+    assert.ok(
+      await page
+        .locator(".widget")
+        .evaluate((el) => el.scrollWidth <= el.clientWidth),
+    );
+  }
+  assert.equal(
+    await page.locator('[role="timer"]').textContent(),
+    "1:52remaining",
+  );
+  await page.getByRole("button", { name: "Pause", exact: true }).click();
+  await page.getByText("Resume").waitFor();
+  await page.locator("header .back").click();
+  await page.getByText("Little daily things").click();
+  await page.getByLabel("Add to Water").evaluate((button) => {
+    button.click();
+    button.click();
+    button.click();
+  });
+  await page.locator(".tally b").filter({ hasText: "8" }).waitFor();
+  assert.equal(s.get(tracker.id).artifact.counters[0].count, 8);
+  await page.locator("header .back").click();
+  await page.getByText("Moving house").click();
+  await page.getByRole("checkbox", { name: "Change my address" }).click();
+  await page.getByText("3 of 6 ticked").waitFor();
+  assert.equal(s.get(checklist.id).artifact.sections[0].items[2].done, true);
+  if (fragment)
+    assert.ok(
+      await page.evaluate(() =>
+        window.events.some(
+          (e) => e.event === "web_app_trigger_haptic_feedback",
+        ),
+      ),
+    );
+  await page.getByRole("button", { name: "Undo" }).click();
+  await page.getByText("2 of 6 ticked").waitFor();
+  await page.locator("header .back").click();
+  await page.getByText("New artifact").click();
+  await page.getByText("Note card").click();
+  await page.getByLabel("Title").fill("Things to remember");
+  await page.getByLabel("Items (optional)").fill("Name: Taylor");
+  await page.getByText("Make artifact").click();
+  await page
+    .getByRole("textbox", { name: "Name", exact: true })
+    .fill("<script>test</script>");
+  await page.getByText("Save", { exact: true }).click();
+  await page.getByText("Saved", { exact: true }).waitFor();
+  assert.ok((await s.items("Taylor")).length === 0);
+  assert.equal(await page.locator(".widget script").count(), 0);
+  await page.locator("header .back").click();
+  await page.getByText("New artifact").click();
+  await page.getByText("Describe it").click();
+  await page
+    .getByLabel("What would you like to make?")
+    .fill("Moving: <b>Boxes</b>, <script>test</script>");
+  await page.getByText("Make artifact").click();
+  await page.getByText("I made a simple checklist locally.").waitFor();
+  await page.getByText("<b>Boxes</b>", { exact: true }).waitFor();
+  assert.equal(await page.locator(".widget b, .widget script").count(), 0);
+}
+
 async function miniAppReview(page, colorScheme, shot) {
   const dark = colorScheme === "dark";
   const id = dark ? 2 : 1;
@@ -92,6 +246,8 @@ async function miniAppReview(page, colorScheme, shot) {
     tgWebAppVersion: "8.0",
     tgWebAppThemeParams: JSON.stringify(colors),
   });
+  if (artifactsOnly)
+    return artifactReview(page, colorScheme, shot, s, fragment);
   await page.goto(base + "/?review=1#" + fragment);
   await page.locator(".focus").waitFor();
   assert.equal(new URL(page.url()).hash, "");
@@ -350,7 +506,8 @@ try {
         await page.screenshot({
           path: dir + "/" + name + "-" + colorScheme + ".png",
           scale:
-            homeOnly || miniAppOnly || name.startsWith("categories-")
+            ((homeOnly || miniAppOnly) && !artifactsOnly) ||
+            name.startsWith("categories-")
               ? "css"
               : "device",
           animations: name === "done" ? "allow" : "disabled",
@@ -363,15 +520,17 @@ try {
         await context.close();
         return;
       }
-      if (!homeOnly && !categoriesOnly) await shot("login", null, ".login");
+      if (!homeOnly && !categoriesOnly && !artifactsOnly)
+        await shot("login", null, ".login");
       const u = await (
         await context.request.post(base + "/api/v1/dev/login", {
           data: { name: colorScheme },
         })
       ).json();
       const s = service.scoped(u.id);
-      if (categoriesOnly) {
-        await categoryReview(page, s, shot);
+      if (categoriesOnly || artifactsOnly) {
+        if (categoriesOnly) await categoryReview(page, s, shot);
+        else await artifactReview(page, colorScheme, shot, s);
         assert.deepEqual(errors, []);
         await context.close();
         return;
@@ -434,6 +593,7 @@ try {
             "Heard0",
             "Videos1",
             "AI bits0",
+            "Artifacts0",
             "Pinned1",
             "Archived2",
           ],
