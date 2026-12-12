@@ -1,285 +1,619 @@
-import {DatabaseSync} from 'node:sqlite'
-import {mkdirSync,writeFileSync,readFileSync,unlinkSync,readdirSync} from 'node:fs'
-import {join} from 'node:path'
-import {EventEmitter} from 'node:events'
-import {randomBytes,createHmac} from 'node:crypto'
-import {fileTypeFromBuffer} from 'file-type'
-import {z} from 'zod'
-import {kinds,sensitive,local,inPeriod} from './parse.js'
-import {provider,preview} from './providers.js'
+import { DatabaseSync } from "node:sqlite";
+import {
+  mkdirSync,
+  writeFileSync,
+  readFileSync,
+  unlinkSync,
+  readdirSync,
+} from "node:fs";
+import { join } from "node:path";
+import { EventEmitter } from "node:events";
+import { randomBytes, createHmac } from "node:crypto";
+import { fileTypeFromBuffer } from "file-type";
+import { z } from "zod";
+import { kinds, sensitive, local, inPeriod } from "./parse.js";
+import { provider, preview } from "./providers.js";
 
-export function ensure(ok,message='That didn’t work. Please try again.',status=400){
- if(!ok)throw Object.assign(Error(message),{status,public:true})
+export function ensure(
+  ok,
+  message = "That didn’t work. Please try again.",
+  status = 400,
+) {
+  if (!ok) throw Object.assign(Error(message), { status, public: true });
 }
-const found=x=>{ensure(x,'Couldn’t find that.',404);return x}
-const uid=()=>randomBytes(9).toString('base64url')
-const value=z.string().trim().min(1).max(20000)
-const time=z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/)
-const settingsSchema=z.object({theme:z.enum(['system','light','dark']),nudges:z.literal([0,1,3,5]),quietStart:time,quietEnd:time,timezone:z.string().max(80).refine(x=>{try{local(0,x);return true}catch{return false}})}).partial().strict()
-const patchSchema=z.object({body:value,kind:z.enum(kinds),pinned:z.boolean(),archived:z.boolean(),minutes:z.number().int().min(1).max(1440),action:z.enum(['now','next','later','done','stuck','skip','resume','toggle','ingredients']),entry:z.string(),step:z.number().int().nonnegative()}).partial().strict()
-export function createService(env,options={}){
- const dir=env.DATA_DIR||'data',uploads=join(dir,'uploads')
- mkdirSync(uploads,{recursive:true,mode:0o700})
- const db=new DatabaseSync(join(dir,'noggin.sqlite'))
- db.exec(`PRAGMA journal_mode=WAL;
+const found = (x) => {
+  ensure(x, "Couldn’t find that.", 404);
+  return x;
+};
+const uid = () => randomBytes(9).toString("base64url");
+const value = z.string().trim().min(1).max(20000);
+const time = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/);
+const settingsSchema = z
+  .object({
+    theme: z.enum(["system", "light", "dark"]),
+    nudges: z.literal([0, 1, 3, 5]),
+    quietStart: time,
+    quietEnd: time,
+    timezone: z
+      .string()
+      .max(80)
+      .refine((x) => {
+        try {
+          local(0, x);
+          return true;
+        } catch {
+          return false;
+        }
+      }),
+  })
+  .partial()
+  .strict();
+const patchSchema = z
+  .object({
+    body: value,
+    kind: z.enum(kinds),
+    pinned: z.boolean(),
+    archived: z.boolean(),
+    minutes: z.number().int().min(1).max(1440),
+    action: z.enum([
+      "now",
+      "next",
+      "later",
+      "done",
+      "stuck",
+      "skip",
+      "resume",
+      "toggle",
+      "ingredients",
+    ]),
+    entry: z.string(),
+    step: z.number().int().nonnegative(),
+  })
+  .partial()
+  .strict();
+export function createService(env, options = {}) {
+  const dir = env.DATA_DIR || "data",
+    uploads = join(dir, "uploads");
+  mkdirSync(uploads, { recursive: true, mode: 0o700 });
+  const db = new DatabaseSync(join(dir, "noggin.sqlite"));
+  db.exec(`PRAGMA journal_mode=WAL;
  CREATE TABLE IF NOT EXISTS users(id TEXT PRIMARY KEY,name TEXT,status TEXT,settings TEXT);
  CREATE TABLE IF NOT EXISTS tokens(hash TEXT PRIMARY KEY,user_id TEXT,type TEXT,expires INTEGER);
  CREATE TABLE IF NOT EXISTS items(id TEXT PRIMARY KEY,user_id TEXT,doc TEXT);
  CREATE INDEX IF NOT EXISTS owner ON items(user_id);
  CREATE VIRTUAL TABLE IF NOT EXISTS search USING fts5(user_id UNINDEXED,id UNINDEXED,content,tokenize='unicode61 remove_diacritics 2');
  CREATE TABLE IF NOT EXISTS undos(user_id TEXT,id TEXT PRIMARY KEY,changes TEXT,expires INTEGER);
- CREATE TABLE IF NOT EXISTS bot_state(user_id TEXT,key TEXT,data TEXT,PRIMARY KEY(user_id,key));`)
- const events=new EventEmitter()
- events.setMaxListeners(0)
- const ai=provider(env,db,events)
- const admins=(env.ADMIN_TELEGRAM_IDS||'').split(',').map(x=>x.trim()).filter(x=>/^\d+$/.test(x))
- const defaults={theme:'system',quietStart:'21:00',quietEnd:'08:00',timezone:env.TZ||'UTC',nudges:0}
- const secret=env.SESSION_SECRET||randomBytes(32)
- const hash=t=>createHmac('sha256',secret).update(t).digest('hex')
- const statement=s=>db.prepare(s)
- function user(id){
- const row=statement('SELECT * FROM users WHERE id=?').get(String(id))
- return row&&{...row,admin:admins.includes(row.id),settings:{...defaults,...JSON.parse(row.settings)}}
- }
- function register(id,name,dev=false){
- id=String(id)
- statement('INSERT OR IGNORE INTO users VALUES(?,?,?,?)').run(id,sensitive(name)?'Friend':name.slice(0,80),admins.includes(id)||dev?'approved':'pending','{}')
- return user(id)
- }
- for(const admin of admins){
- register(admin,'Admin')
- statement("UPDATE users SET status='approved' WHERE id=?").run(admin)
- }
- const approved=id=>{const u=user(id);ensure(u?.status==='approved','Please log in through Telegram.',401);return u}
- function issue(id,type='session'){
- approved(id)
- const t=randomBytes(32).toString('base64url')
- statement('INSERT INTO tokens VALUES(?,?,?,?)').run(hash(t),String(id),type,Date.now()+(type==='magic'?900000:2592000000))
- return t
- }
- function authenticate(token,magic=false){
- ensure(typeof token==='string'&&token.length===43,'Please request a fresh login link.',401)
- const row=statement(magic?"DELETE FROM tokens WHERE hash=? AND type='magic' RETURNING *":"SELECT * FROM tokens WHERE hash=? AND type='session'").get(hash(token))
- ensure(row&&row.expires>Date.now(),'Please request a fresh login link.',401)
- return approved(row.user_id)
- }
- function check(text){
- ensure(!sensitive(text),'🔐 That looks like a password, so I didn’t keep it — '+(env.PASSWORD_MANAGER_HINT||'a password manager is the safe place for that.'),422)
- }
- function scoped(id){
- id=String(id)
- const me=()=>approved(id)
- me()
- const rows=()=>statement('SELECT doc FROM items WHERE user_id=? ORDER BY rowid DESC').all(id).map(r=>JSON.parse(r.doc))
- function get(key){
- me()
- return JSON.parse(found(statement('SELECT doc FROM items WHERE user_id=? AND id=?').get(id,key)).doc)
- }
- function write(key,item){
- statement('DELETE FROM search WHERE user_id=? AND id=?').run(id,key)
- if(!item)return statement('DELETE FROM items WHERE user_id=? AND id=?').run(id,key)
- statement('INSERT INTO items VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET doc=excluded.doc WHERE items.user_id=excluded.user_id').run(key,id,JSON.stringify(item))
- statement('INSERT INTO search VALUES(?,?,?)').run(id,key,[item.title,item.body,item.description,...(item.entries||[]).map(e=>e.text),...item.ingredients||[]].join(' '))
- }
- // Synchronous unit of work. Only changed documents go in the short-lived undo record.
- function change(fn,undoId){
- me()
- const before=new Map(rows().map(x=>[x.id,x]))
- const map=structuredClone(before)
- const item=fn(map)
- const now=Date.now()
- const tasks=[...map.values()].filter(t=>t.kind==='task'&&!t.archived&&t.state!=='done')
- if(!tasks.some(t=>t.state==='now')){
- const t=tasks.filter(t=>t.state==='next').sort((a,b)=>(a.queued||a.created)-(b.queued||b.created))[0]
- if(t)Object.assign(t,{state:'now',started:now})
- }
- const changes=[]
- db.exec('BEGIN IMMEDIATE')
- try{
- for(const key of new Set([...map.keys(),...before.keys()])){
- const prev=before.get(key),next=map.get(key)
- if(JSON.stringify(prev)===JSON.stringify(next))continue
- if(next&&!undoId)next.revision=uid()
- changes.push({key,prev,after:next?.revision})
- write(key,next)
- }
- const undo=uid()
- if(undoId)statement('DELETE FROM undos WHERE user_id=? AND id=?').run(id,undoId)
- else if(changes.length)statement('INSERT INTO undos VALUES(?,?,?,?)').run(id,undo,JSON.stringify(changes),now+600000)
- db.exec('COMMIT')
- events.emit('change',id)
- return {item,undo:!undoId&&changes.length?undo:undefined}
- }catch(error){if(db.isTransaction)db.exec('ROLLBACK');throw error}
- }
- const entries=list=>list.map(text=>({text,id:uid(),checked:false}))
- const make=(body,fields,file)=>({id:uid(),created:Date.now(),body,...fields,file,...(fields.entries?{entries:entries(fields.entries)}:{}),...(fields.kind==='task'?{state:'next'}:{})})
- async function capture({body='',kind},buffer){
- me()
- value.or(z.literal('')).parse(body)
- body=body.trim()
- if(kind)z.enum(kinds).parse(kind)
- check(body)
- let file,bytes=buffer
- if(buffer){
- ensure(buffer.length<=20*1024*1024,'That file is over 20 MB.')
- file=await identify(buffer)
- ensure(file,'Please choose a photo or voice recording.')
- if(file.audio){
- const transcript=await ai.transcribe(buffer,file.mime,file.ext)
- if(transcript)check(transcript)
- body=[body,transcript||'Voice note, not transcribed yet'].filter(Boolean).join('\n')
- }else body||='Photo'
- }
- value.parse(body)
- const fields=await ai.classify(body,kind)
- if(['link','video'].includes(fields.kind)&&fields.url){
- const {image,...meta}=await (options.preview||preview)(fields.url)
- Object.assign(fields,meta)
- if(image&&!file){file=await identify(image);if(file&&!file.audio)bytes=image;else file=undefined}
- }
- const item=make(body,fields,file)
- if(options.created)item.created=options.created(rows().length)
- me()
- if(file)writeFileSync(join(uploads,file.id),bytes,{mode:0o600,flag:'wx'})
- return change(map=>{map.set(item.id,item);return item})
- }
- async function patch(key,input){
- const data=patchSchema.parse(input)
- const old=get(key)
- const body=data.body??old.body
- check(body)
- const fresh=data.kind&&data.kind!==old.kind||data.body&&body!==old.body?make(body,await ai.classify(body,data.kind||old.kind),old.file):null
- if(data.action==='stuck')ensure(old.kind==='task')
- const steps=data.action==='stuck'&&!old.tiny?await ai.steps(old.title):null
- return change(map=>{
- let x=found(map.get(key))
- ensure(x.revision===old.revision,'This changed while you were editing. Try again.',409)
- if(fresh){
- if(x.kind==='task'&&fresh.kind==='task')Object.assign(fresh,{state:x.state,started:x.started,minutes:x.minutes})
- x={...fresh,id:key,created:x.created,pinned:x.pinned,archived:x.archived}
- map.set(key,x)
- }
- for(const k of ['pinned','archived','minutes'])if(data[k]!==undefined)x[k]=data[k]
- if(data.minutes!==undefined)ensure(x.kind==='task')
- if(x.archived&&x.state==='now')x.state='next'
- if(data.entry){
- const e=found(x.entries?.find(e=>e.id===data.entry))
- e.checked=!e.checked
- }
- if(data.step!==undefined){
- const step=found(x.tiny?.[data.step])
- step.checked=!step.checked
- }
- const a=data.action
- if(a==='ingredients'){
- ensure(x.ingredients?.length,'No ingredients yet.')
- const list=make(x.ingredients.join(', '),{kind:'shopping',title:x.title,entries:x.ingredients})
- map.set(list.id,list)
- return list
- }
- if(a){
- ensure(x.kind==='task')
- if(['now','resume','stuck'].includes(a)){
- for(const t of map.values())if(t.state==='now')t.state='next'
- Object.assign(x,{state:'now',archived:false,started:Date.now(),short:a==='stuck'})
- if(steps)x.tiny=entries(steps)
- }else{
- x.state=a==='skip'?([...map.values()].some(t=>t.id!==key&&!t.archived&&t.state==='next')?'next':'later'):a==='toggle'?(x.state==='done'?'next':'done'):a
- x.queued=Date.now()+1
- x.short=false
- }
- }
- return x
- })
- }
- function list(kind){
- me()
- if(kind==='shopping')return rows().filter(x=>!x.archived&&x.kind==='shopping').reverse().flatMap(x=>x.entries.map(e=>({...e,item:x.id})))
- ensure(kind==='todo')
- return rows().filter(x=>!x.archived&&x.kind==='task').reverse()
- }
- return {
- me,get,capture,patch,list,
- settings(input){
- const settings={...me().settings,...settingsSchema.parse(input)}
- statement('UPDATE users SET settings=? WHERE id=?').run(JSON.stringify(settings),id)
- events.emit('change',id)
- return me()
- },
- bot(key,data){
- me()
- if(data!==undefined)statement('INSERT OR REPLACE INTO bot_state VALUES(?,?,?)').run(id,key,JSON.stringify(data))
- return JSON.parse(statement('SELECT data FROM bot_state WHERE user_id=? AND key=?').get(id,key)?.data||'null')
- },
- async items(query='',kind){
- const {timezone}=me().settings
- ensure(query.length<=500)
- check(query)
- const parsed=query?await ai.search(query):{}
- me()
- const words=parsed.q?.match(/[\p{L}\p{N}]+/gu)?.slice(0,25)
- const results=words?.length?statement('SELECT i.doc FROM search JOIN items i ON i.id=search.id AND i.user_id=search.user_id WHERE search.user_id=? AND search MATCH ? ORDER BY rank,i.rowid DESC').all(id,words.map(w=>'"'+w+'"*').join(' AND ')).map(r=>JSON.parse(r.doc)):rows().sort((a,b)=>b.created-a.created)
- return results.filter(x=>(!kind||x.kind===kind)&&(!parsed.kind||x.kind===parsed.kind)&&inPeriod(x.created,parsed.period,timezone))
- },
- attachment(key){
- const file=found(get(key).file)
- return {...file,buffer:readFileSync(join(uploads,file.id))}
- },
- remove(key){return change(map=>{found(map.get(key));map.delete(key)})},
- clear(kind){
- ensure(['shopping','todo'].includes(kind))
- return change(map=>{for(const x of map.values()){
- if(x.archived)continue
- if(kind==='todo'&&x.state==='done')x.archived=true
- if(kind==='shopping'&&x.kind==='shopping'){
- const rowsBefore=x.entries
- x.entries=x.entries.filter(e=>!e.checked)
- if(!x.entries.length){x.archived=true;x.entries=rowsBefore}
- }
- }})
- },
- choose(){
- const minute=local(Date.now(),me().settings.timezone).minute
- const score=t=>t.minutes+(minute>=1080&&t.minutes>10?15:0)+(t.state==='later'?5:0)
- const selected=found(list('todo').filter(t=>t.state!=='done').sort((a,b)=>score(a)-score(b))[0])
- return patch(selected.id,{action:'now'})
- },
- undo(token){
- return change(map=>{
- const data=found(statement('SELECT changes FROM undos WHERE user_id=? AND id=? AND expires>?').get(id,token,Date.now()))
- for(const {key,prev,after} of JSON.parse(data.changes)){
- ensure(map.get(key)?.revision===after,'A newer edit is here. Undo that one first.',409)
- if(prev)map.set(key,prev);else map.delete(key)
- }
- },token)
- }
- }
- }
- function moderate(admin,id,status){
- ensure(approved(admin).admin&&!admins.includes(id)&&['approved','blocked'].includes(status),'Admins only.',403)
- found(user(id))
- statement('UPDATE users SET status=? WHERE id=?').run(status,id)
- if(status==='blocked')statement('DELETE FROM tokens WHERE user_id=?').run(id)
- events.emit('change',id)
- }
- function cleanup(){
- statement('DELETE FROM tokens WHERE expires<=?').run(Date.now())
- statement('DELETE FROM undos WHERE expires<=?').run(Date.now())
- for(const file of readdirSync(uploads)){
- if(!/^[\w-]{12}$/.test(file))continue
- if(!statement('SELECT 1 FROM items WHERE instr(doc,?) UNION ALL SELECT 1 FROM undos WHERE instr(changes,?) LIMIT 1').get(file,file))unlinkSync(join(uploads,file))
- }
- }
- return {events,register,admins,user,issue,authenticate,scoped,moderate,cleanup,check,
- users(admin){ensure(approved(admin).admin,'Admins only.',403);return statement('SELECT id,name,status FROM users').all()},
- recipients(){return statement("SELECT id FROM users WHERE status='approved'").all().map(r=>r.id)},
- logout(token){statement('DELETE FROM tokens WHERE hash=?').run(hash(token))},close:()=>db.close()}
+ CREATE TABLE IF NOT EXISTS bot_state(user_id TEXT,key TEXT,data TEXT,PRIMARY KEY(user_id,key));`);
+  const events = new EventEmitter();
+  events.setMaxListeners(0);
+  const ai = provider(env, db, events);
+  const admins = (env.ADMIN_TELEGRAM_IDS || "")
+    .split(",")
+    .map((x) => x.trim())
+    .filter((x) => /^\d+$/.test(x));
+  const defaults = {
+    theme: "system",
+    quietStart: "21:00",
+    quietEnd: "08:00",
+    timezone: env.TZ || "UTC",
+    nudges: 0,
+  };
+  const secret = env.SESSION_SECRET || randomBytes(32);
+  const hash = (t) => createHmac("sha256", secret).update(t).digest("hex");
+  const statement = (s) => db.prepare(s);
+  function user(id) {
+    const row = statement("SELECT * FROM users WHERE id=?").get(String(id));
+    return (
+      row && {
+        ...row,
+        admin: admins.includes(row.id),
+        settings: { ...defaults, ...JSON.parse(row.settings) },
+      }
+    );
+  }
+  function register(id, name, dev = false) {
+    id = String(id);
+    statement("INSERT OR IGNORE INTO users VALUES(?,?,?,?)").run(
+      id,
+      sensitive(name) ? "Friend" : name.slice(0, 80),
+      admins.includes(id) || dev ? "approved" : "pending",
+      "{}",
+    );
+    return user(id);
+  }
+  for (const admin of admins) {
+    register(admin, "Admin");
+    statement("UPDATE users SET status='approved' WHERE id=?").run(admin);
+  }
+  const approved = (id) => {
+    const u = user(id);
+    ensure(u?.status === "approved", "Please log in through Telegram.", 401);
+    return u;
+  };
+  function issue(id, type = "session") {
+    approved(id);
+    const t = randomBytes(32).toString("base64url");
+    statement("INSERT INTO tokens VALUES(?,?,?,?)").run(
+      hash(t),
+      String(id),
+      type,
+      Date.now() + (type === "magic" ? 900000 : 2592000000),
+    );
+    return t;
+  }
+  function authenticate(token, magic = false) {
+    ensure(
+      typeof token === "string" && token.length === 43,
+      "Please request a fresh login link.",
+      401,
+    );
+    const row = statement(
+      magic
+        ? "DELETE FROM tokens WHERE hash=? AND type='magic' RETURNING *"
+        : "SELECT * FROM tokens WHERE hash=? AND type='session'",
+    ).get(hash(token));
+    ensure(
+      row && row.expires > Date.now(),
+      "Please request a fresh login link.",
+      401,
+    );
+    return approved(row.user_id);
+  }
+  function check(text) {
+    ensure(
+      !sensitive(text),
+      "🔐 That looks like a password, so I didn’t keep it — " +
+        (env.PASSWORD_MANAGER_HINT ||
+          "a password manager is the safe place for that."),
+      422,
+    );
+  }
+  function scoped(id) {
+    id = String(id);
+    const me = () => approved(id);
+    me();
+    const rows = () =>
+      statement("SELECT doc FROM items WHERE user_id=? ORDER BY rowid DESC")
+        .all(id)
+        .map((r) => JSON.parse(r.doc));
+    function get(key) {
+      me();
+      return JSON.parse(
+        found(
+          statement("SELECT doc FROM items WHERE user_id=? AND id=?").get(
+            id,
+            key,
+          ),
+        ).doc,
+      );
+    }
+    function write(key, item) {
+      statement("DELETE FROM search WHERE user_id=? AND id=?").run(id, key);
+      if (!item)
+        return statement("DELETE FROM items WHERE user_id=? AND id=?").run(
+          id,
+          key,
+        );
+      statement(
+        "INSERT INTO items VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET doc=excluded.doc WHERE items.user_id=excluded.user_id",
+      ).run(key, id, JSON.stringify(item));
+      statement("INSERT INTO search VALUES(?,?,?)").run(
+        id,
+        key,
+        [
+          item.title,
+          item.body,
+          item.description,
+          ...(item.entries || []).map((e) => e.text),
+          ...(item.ingredients || []),
+        ].join(" "),
+      );
+    }
+    // Synchronous unit of work. Only changed documents go in the short-lived undo record.
+    function change(fn, undoId) {
+      me();
+      const before = new Map(rows().map((x) => [x.id, x]));
+      const map = structuredClone(before);
+      const item = fn(map);
+      const now = Date.now();
+      const tasks = [...map.values()].filter(
+        (t) => t.kind === "task" && !t.archived && t.state !== "done",
+      );
+      if (!tasks.some((t) => t.state === "now")) {
+        const t = tasks
+          .filter((t) => t.state === "next")
+          .sort((a, b) => (a.queued || a.created) - (b.queued || b.created))[0];
+        if (t) Object.assign(t, { state: "now", started: now });
+      }
+      const changes = [];
+      db.exec("BEGIN IMMEDIATE");
+      try {
+        for (const key of new Set([...map.keys(), ...before.keys()])) {
+          const prev = before.get(key),
+            next = map.get(key);
+          if (JSON.stringify(prev) === JSON.stringify(next)) continue;
+          if (next && !undoId) next.revision = uid();
+          changes.push({ key, prev, after: next?.revision });
+          write(key, next);
+        }
+        const undo = uid();
+        if (undoId)
+          statement("DELETE FROM undos WHERE user_id=? AND id=?").run(
+            id,
+            undoId,
+          );
+        else if (changes.length)
+          statement("INSERT INTO undos VALUES(?,?,?,?)").run(
+            id,
+            undo,
+            JSON.stringify(changes),
+            now + 600000,
+          );
+        db.exec("COMMIT");
+        events.emit("change", id);
+        return { item, undo: !undoId && changes.length ? undo : undefined };
+      } catch (error) {
+        if (db.isTransaction) db.exec("ROLLBACK");
+        throw error;
+      }
+    }
+    const entries = (list) =>
+      list.map((text) => ({ text, id: uid(), checked: false }));
+    const make = (body, fields, file) => ({
+      id: uid(),
+      created: Date.now(),
+      body,
+      ...fields,
+      file,
+      ...(fields.entries ? { entries: entries(fields.entries) } : {}),
+      ...(fields.kind === "task" ? { state: "next" } : {}),
+    });
+    async function capture({ body = "", kind }, buffer) {
+      me();
+      z.string().max(20000).parse(body);
+      body = body.trim();
+      if (kind !== undefined) z.enum(kinds).parse(kind);
+      check(body);
+      let file,
+        bytes = buffer;
+      if (buffer) {
+        ensure(buffer.length <= 20 * 1024 * 1024, "That file is over 20 MB.");
+        file = await identify(buffer);
+        ensure(file, "Please choose a photo or voice recording.");
+        if (file.audio) {
+          const transcript = await ai.transcribe(buffer, file.mime, file.ext);
+          if (transcript) check(transcript);
+          body = [body, transcript || "Voice note, not transcribed yet"]
+            .filter(Boolean)
+            .join("\n");
+        } else body ||= "Photo";
+      }
+      value.parse(body);
+      const fields = await ai.classify(body, kind);
+      if (["link", "video"].includes(fields.kind) && fields.url) {
+        const { image, ...meta } = await (options.preview || preview)(
+          fields.url,
+        );
+        Object.assign(fields, meta);
+        if (image && !file) {
+          file = await identify(image);
+          if (file && !file.audio) bytes = image;
+          else file = undefined;
+        }
+      }
+      const item = make(body, fields, file);
+      if (options.created) item.created = options.created(rows().length);
+      me();
+      if (file)
+        writeFileSync(join(uploads, file.id), bytes, {
+          mode: 0o600,
+          flag: "wx",
+        });
+      return change((map) => {
+        map.set(item.id, item);
+        return item;
+      });
+    }
+    async function patch(key, input) {
+      const data = patchSchema.parse(input);
+      const old = get(key);
+      const body = data.body ?? old.body;
+      check(body);
+      const fresh =
+        (data.kind && data.kind !== old.kind) ||
+        (data.body && body !== old.body)
+          ? make(body, await ai.classify(body, data.kind || old.kind), old.file)
+          : null;
+      if (data.action === "stuck") ensure(old.kind === "task");
+      const steps =
+        data.action === "stuck" && !old.tiny ? await ai.steps(old.title) : null;
+      return change((map) => {
+        let x = found(map.get(key));
+        ensure(
+          x.revision === old.revision,
+          "This changed while you were editing. Try again.",
+          409,
+        );
+        if (fresh) {
+          if (x.kind === "task" && fresh.kind === "task")
+            Object.assign(fresh, {
+              state: x.state,
+              started: x.started,
+              minutes: x.minutes,
+            });
+          x = {
+            ...fresh,
+            id: key,
+            created: x.created,
+            pinned: x.pinned,
+            archived: x.archived,
+          };
+          map.set(key, x);
+        }
+        for (const k of ["pinned", "archived", "minutes"])
+          if (data[k] !== undefined) x[k] = data[k];
+        if (data.minutes !== undefined) ensure(x.kind === "task");
+        if (x.archived && x.state === "now") x.state = "next";
+        if (data.entry) {
+          const e = found(x.entries?.find((e) => e.id === data.entry));
+          e.checked = !e.checked;
+        }
+        if (data.step !== undefined) {
+          const step = found(x.tiny?.[data.step]);
+          step.checked = !step.checked;
+        }
+        const a = data.action;
+        if (a === "ingredients") {
+          ensure(x.ingredients?.length, "No ingredients yet.");
+          const list = make(x.ingredients.join(", "), {
+            kind: "shopping",
+            title: x.title,
+            entries: x.ingredients,
+          });
+          map.set(list.id, list);
+          return list;
+        }
+        if (a) {
+          ensure(x.kind === "task");
+          if (["now", "resume", "stuck"].includes(a)) {
+            for (const t of map.values())
+              if (t.state === "now") t.state = "next";
+            Object.assign(x, {
+              state: "now",
+              archived: false,
+              started: Date.now(),
+              short: a === "stuck",
+            });
+            if (steps) x.tiny = entries(steps);
+          } else {
+            x.state =
+              a === "skip"
+                ? [...map.values()].some(
+                    (t) => t.id !== key && !t.archived && t.state === "next",
+                  )
+                  ? "next"
+                  : "later"
+                : a === "toggle"
+                  ? x.state === "done"
+                    ? "next"
+                    : "done"
+                  : a;
+            x.queued = Date.now() + 1;
+            x.short = false;
+          }
+        }
+        return x;
+      });
+    }
+    function list(kind) {
+      me();
+      if (kind === "shopping")
+        return rows()
+          .filter((x) => !x.archived && x.kind === "shopping")
+          .reverse()
+          .flatMap((x) => x.entries.map((e) => ({ ...e, item: x.id })));
+      ensure(kind === "todo");
+      return rows()
+        .filter((x) => !x.archived && x.kind === "task")
+        .reverse();
+    }
+    return {
+      me,
+      get,
+      capture,
+      patch,
+      list,
+      settings(input) {
+        const settings = { ...me().settings, ...settingsSchema.parse(input) };
+        statement("UPDATE users SET settings=? WHERE id=?").run(
+          JSON.stringify(settings),
+          id,
+        );
+        events.emit("change", id);
+        return me();
+      },
+      bot(key, data) {
+        me();
+        if (data !== undefined)
+          statement("INSERT OR REPLACE INTO bot_state VALUES(?,?,?)").run(
+            id,
+            key,
+            JSON.stringify(data),
+          );
+        return JSON.parse(
+          statement("SELECT data FROM bot_state WHERE user_id=? AND key=?").get(
+            id,
+            key,
+          )?.data || "null",
+        );
+      },
+      async items(query = "", kind) {
+        const { timezone } = me().settings;
+        ensure(query.length <= 500);
+        check(query);
+        const parsed = query ? await ai.search(query) : {};
+        me();
+        const words = parsed.q?.match(/[\p{L}\p{N}]+/gu)?.slice(0, 25);
+        const results = words?.length
+          ? statement(
+              "SELECT i.doc FROM search JOIN items i ON i.id=search.id AND i.user_id=search.user_id WHERE search.user_id=? AND search MATCH ? ORDER BY rank,i.rowid DESC",
+            )
+              .all(id, words.map((w) => '"' + w + '"*').join(" AND "))
+              .map((r) => JSON.parse(r.doc))
+          : rows().sort((a, b) => b.created - a.created);
+        return results.filter(
+          (x) =>
+            (!kind || x.kind === kind) &&
+            (!parsed.kind || x.kind === parsed.kind) &&
+            inPeriod(x.created, parsed.period, timezone),
+        );
+      },
+      attachment(key) {
+        const file = found(get(key).file);
+        return { ...file, buffer: readFileSync(join(uploads, file.id)) };
+      },
+      remove(key) {
+        return change((map) => {
+          found(map.get(key));
+          map.delete(key);
+        });
+      },
+      clear(kind) {
+        ensure(["shopping", "todo"].includes(kind));
+        return change((map) => {
+          for (const x of map.values()) {
+            if (x.archived) continue;
+            if (kind === "todo" && x.state === "done") x.archived = true;
+            if (kind === "shopping" && x.kind === "shopping") {
+              const rowsBefore = x.entries;
+              x.entries = x.entries.filter((e) => !e.checked);
+              if (!x.entries.length) {
+                x.archived = true;
+                x.entries = rowsBefore;
+              }
+            }
+          }
+        });
+      },
+      choose() {
+        const minute = local(Date.now(), me().settings.timezone).minute;
+        const score = (t) =>
+          t.minutes +
+          (minute >= 1080 && t.minutes > 10 ? 15 : 0) +
+          (t.state === "later" ? 5 : 0);
+        const selected = found(
+          list("todo")
+            .filter((t) => t.state !== "done")
+            .sort((a, b) => score(a) - score(b))[0],
+        );
+        return patch(selected.id, { action: "now" });
+      },
+      undo(token) {
+        return change((map) => {
+          const data = found(
+            statement(
+              "SELECT changes FROM undos WHERE user_id=? AND id=? AND expires>?",
+            ).get(id, token, Date.now()),
+          );
+          for (const { key, prev, after } of JSON.parse(data.changes)) {
+            ensure(
+              map.get(key)?.revision === after,
+              "A newer edit is here. Undo that one first.",
+              409,
+            );
+            if (prev) map.set(key, prev);
+            else map.delete(key);
+          }
+        }, token);
+      },
+    };
+  }
+  function moderate(admin, id, status) {
+    ensure(
+      approved(admin).admin &&
+        !admins.includes(id) &&
+        ["approved", "blocked"].includes(status),
+      "Admins only.",
+      403,
+    );
+    found(user(id));
+    statement("UPDATE users SET status=? WHERE id=?").run(status, id);
+    if (status === "blocked")
+      statement("DELETE FROM tokens WHERE user_id=?").run(id);
+    events.emit("change", id);
+  }
+  function cleanup() {
+    statement("DELETE FROM tokens WHERE expires<=?").run(Date.now());
+    statement("DELETE FROM undos WHERE expires<=?").run(Date.now());
+    for (const file of readdirSync(uploads)) {
+      if (!/^[\w-]{12}$/.test(file)) continue;
+      if (
+        !statement(
+          "SELECT 1 FROM items WHERE instr(doc,?) UNION ALL SELECT 1 FROM undos WHERE instr(changes,?) LIMIT 1",
+        ).get(file, file)
+      )
+        unlinkSync(join(uploads, file));
+    }
+  }
+  return {
+    events,
+    register,
+    admins,
+    user,
+    issue,
+    authenticate,
+    scoped,
+    moderate,
+    cleanup,
+    check,
+    users(admin) {
+      ensure(approved(admin).admin, "Admins only.", 403);
+      return statement("SELECT id,name,status FROM users").all();
+    },
+    recipients() {
+      return statement("SELECT id FROM users WHERE status='approved'")
+        .all()
+        .map((r) => r.id);
+    },
+    logout(token) {
+      statement("DELETE FROM tokens WHERE hash=?").run(hash(token));
+    },
+    close: () => db.close(),
+  };
 }
-async function identify(buffer){
- try{
- const type=await fileTypeFromBuffer(buffer)
- if(!type||!['jpg','png','gif','webp','avif','heic','mp3','m4a','mp4','ogg','opus','oga','wav','webm','aac','flac'].includes(type.ext))return
- const audio=!type.mime.startsWith('image/')
- return {id:uid(),ext:type.ext,mime:type.mime.replace('video/','audio/').replace('application/ogg','audio/ogg'),audio}
- }catch{}
+async function identify(buffer) {
+  try {
+    const type = await fileTypeFromBuffer(buffer);
+    if (
+      !type ||
+      ![
+        "jpg",
+        "png",
+        "gif",
+        "webp",
+        "avif",
+        "heic",
+        "mp3",
+        "m4a",
+        "mp4",
+        "ogg",
+        "opus",
+        "oga",
+        "wav",
+        "webm",
+        "aac",
+        "flac",
+      ].includes(type.ext)
+    )
+      return;
+    const audio = !type.mime.startsWith("image/");
+    return {
+      id: uid(),
+      ext: type.ext,
+      mime: type.mime
+        .replace("video/", "audio/")
+        .replace("application/ogg", "audio/ogg"),
+      audio,
+    };
+  } catch {}
 }
