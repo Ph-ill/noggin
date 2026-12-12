@@ -1,0 +1,91 @@
+# Noggin
+
+Noggin gives a small circle of friends a private inbox and a single task to focus on. Capture from the installable web app or message [@N0gginbot](https://t.me/N0gginbot). The username uses a zero. Its display name is **Noggin**.
+
+<p>
+<img src="screenshots-review/now-light.png" width="210" alt="One Thing with the daytime illustration">
+<img src="screenshots-review/inbox-dark.png" width="210" alt="Inbox at night">
+<img src="screenshots-review/shopping-light.png" width="210" alt="Shopping list">
+</p>
+
+## Run locally
+
+Use Node 24 and npm. From the repository root, run
+
+```sh
+export npm_config_cache="$PWD/.npm-cache"
+export PLAYWRIGHT_BROWSERS_PATH="$PWD/.pw-browsers"
+npm ci
+cp .env.example .env
+TELEGRAM_BOT_TOKEN= AI_API_KEY= DEV_LOGIN=1 npm run dev
+```
+
+Open [the local demo](http://localhost:8080/?dev=1). It starts empty. Try “Call Sam”, “milk, eggs and bread”, and “Mum said the keys are under the blue pot”. **Keep DEV_LOGIN off on shared servers.** It permits unauthenticated access to named demo accounts. The service listens on all interfaces, so only enable it on a private development machine.
+
+`npm run dev` builds the frontend and starts the server. After client changes, rebuild with `npm run build`. Use `npm start` to run an existing build. Node reads an optional local `.env` and gives exported variables precedence.
+
+## Use Noggin
+
+- Tap **+** to paste, write, attach a photo, or record a voice note. Use **Fix** on a confirmation or the type selector in detail to correct a guess. An installed Android PWA can receive shared text, a link, a photo or audio. Open the installed app online once to activate its service worker.
+- **Inbox** keeps the newest captures first. Pin favorites or archive anything. Open a note to edit it in place. In Telegram, reply to the saved message with replacement text or tap Edit for a copyable version.
+- **Find** understands phrases like “Sam’s number”, “that pasta recipe” and “links from this week”. Local parsing and SQLite FTS5 work without a model.
+- **Now** shows one task. **Stuck** offers tiny steps and a five-minute start. **Not now** rotates to another Next task or puts the last one into Later. Open **Task pile** to pick one or let Noggin choose. The to-do list and task pile share the same tasks.
+- **Lists** includes shopping and to-do checklists. Recipes can send all ingredients to shopping. Clearing checked tasks archives them. Clearing groceries removes checked entries and archives fully checked captures. Changes offer temporary undo.
+- **Settings** controls appearance, Telegram nudges, local quiet hours and timezone. Nudges default to off. For 1, 3 or 5 nudges, Noggin divides the awake interval into equal windows. Snooze requests a reminder in 30 minutes, deferred during quiet hours. Equal quiet times mean no quiet interval.
+
+## Deploy with Docker Compose
+
+1. Copy `.env.example` to `.env`. Set a permanent `SESSION_SECRET` using `openssl rand -hex 32`. Set `PUBLIC_BASE_URL` to the exact origin your friends will open, including scheme and nonstandard port. Use HTTPS for secure cookies, microphone access and installation outside localhost.
+2. Run `docker compose up -d --build`. The default host binding is `127.0.0.1:8097`. Check `curl http://127.0.0.1:8097/healthz`. A local HTTP install directly on this port needs `PUBLIC_BASE_URL=http://localhost:8097`.
+3. Proxy the origin root to that port. Disable response buffering for `/api/v1/events`, allow at least 21 MiB for multipart requests and omit query strings from access logs to protect login links. Use one running replica. The non-root process writes SQLite, its WAL and media to the named volume at `/data`. A replacement bind mount must be writable by UID 1000. Stop the service before copying the complete volume for a consistent backup.
+4. The app and health check start with no keys. To enable sign-in, add the BotFather token for **@N0gginbot** to `TELEGRAM_BOT_TOKEN` and the admins’ numeric IDs to `ADMIN_TELEGRAM_IDS`. Apply environment changes with `docker compose up -d --force-recreate`. Telegram uses outbound long polling. It needs no webhook. Avoid running a second poller for this token.
+5. Each admin should message the bot with `/start` first so Telegram can deliver approval requests. Admin IDs are automatically approved. Friends send `/start` in a private chat. Admins can approve or decline from the notification and manage access later with `/users`. Blocking revokes sessions. Removing an admin ID removes the role on restart. Use `/users` to block the account if needed.
+6. Approved friends send `/login` for a single-use, 15-minute link. Open it in the browser that will use Noggin. If a browser or installed PWA uses separate cookies, request a fresh link for it. On iOS, use Safari’s Add to Home Screen. On Android, use Chrome’s Install option.
+
+Send messages directly or use `/start`, `/now`, `/list`, `/shop`, `/todo`, `/find`, `/recent`, `/login`, `/settings`, `/help`. Telegram list cards update in place. Send `/shop` again to bring a list back to the bottom.
+
+## Configuration
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| PUBLIC_BASE_URL | http://localhost:8080 | Magic links, cookie security and browser origin checks |
+| SESSION_SECRET | Random at startup | HMAC key for tokens. Changing it invalidates sessions |
+| TELEGRAM_BOT_TOKEN | Empty | Enables long polling when supplied |
+| ADMIN_TELEGRAM_IDS | Empty | Comma-separated numeric IDs |
+| AI_BASE_URL | https://api.openai.com/v1 | OpenAI-compatible base including version |
+| AI_API_KEY | Empty | Enables model-assisted sorting, steps and search |
+| AI_MODEL | gpt-4o-mini | Chat model with JSON mode |
+| AI_TRANSCRIBE_MODEL | Empty | Enable audio transcription with a model and API key |
+| AI_MONTHLY_BUDGET_USD | 5 | Shared estimated spend ceiling per UTC month. Zero disables paid calls |
+| AI_USD_PER_MILLION | 1 | Estimated blended chat price per million tokens |
+| PASSWORD_MANAGER_HINT | a password manager is the safe place for that. | End of the credential warning, optionally including a URL |
+| PORT | 8080 | Container or local service port |
+| DATA_DIR | ./data | SQLite and uploads. Compose sets /data |
+| TZ | UTC | Default IANA timezone. Example file uses America/Chicago |
+| DEV_LOGIN | 0 | Set exactly 1 for local testing only |
+| BIND_ADDR | 127.0.0.1 | Compose host interface |
+| HOST_PORT | 8097 | Compose published port |
+
+## Data and limitations
+
+One Node process serves the React PWA, [JSON API](docs/API.md), SSE and Telegram. Both interfaces use the same user-scoped service. Login tokens are stored as hashes. Private media is served through authenticated endpoints. Deleted items stay recoverable for ten minutes. Expired undo data and unreferenced uploads are cleaned at startup and hourly. The database and files are unencrypted on disk. Protect the volume and backups.
+
+Noggin checks text, captions, edits, search terms and available transcripts for likely credentials before saving them. It rejects labels with values, likely API keys, bearer tokens, and suspicious strings near usernames. “Password reset email from bank” is an ordinary reminder and is allowed. The detector can miss secrets or flag innocent text. Photos have no OCR, and untranscribed audio cannot be scanned. Never send credentials. Telegram receives messages before the bot can request deletion.
+
+Without a key the app uses English heuristics. With a key it sends eligible text and search terms to the configured provider. Audio is sent only with a transcription model. The monthly estimate uses the configured token rate plus $0.006 per estimated audio minute at 240 KB/minute. Usage can differ from invoices. In-flight requests may exceed the cap. Noggin switches to local rules at the limit and attempts one Telegram alert to admins per month. Set a provider-side spending limit for billing enforcement.
+
+Link previews contact public websites, validate each destination and redirect, pin DNS resolutions and cap downloads at 1 MiB each. Missing metadata falls back to the original link. Playback depends on browser codec support. The app requires a connection. The service worker keeps incoming shares temporarily in memory and does not cache private data.
+
+## Verification
+
+```sh
+npm test
+export PLAYWRIGHT_BROWSERS_PATH="$PWD/.pw-browsers"
+export npm_config_cache="$PWD/.npm-cache"
+npx playwright install chromium --only-shell
+npm run screenshots
+```
+
+Tests use temporary databases, mocked Telegram and AI calls, and real HTTP requests. The screenshot script builds the UI, starts a disposable localhost instance with dev login, seeds two accounts and exercises editing, credential rejection, correction, undo, live updates and theme switching. It writes [light and dark PNGs](screenshots-review/) at 390 × 844 CSS pixels and 2× scale. Preview art and audio in the demo are local fixtures. See [design review](docs/REVIEW.md).
+
+Nunito and Fraunces are bundled locally via Fontsource. The character and scenery are SVG components. Regenerate PWA icons after artwork changes with `npx tsx scripts/icons.jsx`.

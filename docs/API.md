@@ -1,0 +1,84 @@
+# Noggin API v1
+
+Use the same origin as the web app. All routes below are relative to `/api/v1` except those explicitly listed outside the prefix. Send JSON objects with `Content-Type: application/json` unless uploading a file. Dates on items are Unix milliseconds. IDs are opaque strings. Clients should ignore unknown response fields.
+
+## Authentication
+
+Telegram `/login` issues a single-use token valid for 15 minutes. Use one of these flows.
+
+- A browser opens `GET /auth/magic?token=…` outside the API prefix. It sets the 30-day HTTP-only SameSite=Lax cookie `noggin` and redirects to `/?welcome=1`. An invalid or spent token redirects to `/?expired=1`. HTTPS origins set Secure.
+- A native client can exchange the same unspent token via `POST /session` with `{"token":"<magic token>"}`. The response is `{"token":"<session token>","user":{...}}`. Send the session token in `Authorization: Bearer <session token>` for up to 30 days. Keep it in secure device storage.
+- Only when DEV_LOGIN=1, `POST /dev/login` accepts `{"name":"Demo"}`, sets a session cookie and returns a user. Names are limited to 40 ASCII letters, digits, spaces, hyphens and underscores. This route uses a separate demo identity namespace.
+
+Every other API call requires an approved user and one of these credentials. The server derives the owner from the session. Clients never supply another user’s ID. Admin moderation runs in Telegram. Browser mutations require the configured origin when an Origin header is present.
+
+## Endpoints
+
+| Method and route | Request and result |
+| --- | --- |
+| GET /me | Current user with id, name, status, admin and settings |
+| PATCH /me | Partial settings object. Returns the updated user |
+| DELETE /session | Revokes the current session and clears the cookie. Returns `{"ok":true}` |
+| GET /events | SSE stream. Each `data: changed` means refetch items and settings. Heartbeats are comments. Reconnect after interruptions |
+| GET /items | Array of all items, newest first, including archived items |
+| GET /items?kind=recipe&q=pasta | Optional exact kind filter and/or plain-language query up to 500 characters. Full-text matches ordered by FTS5 rank. Time filters use the account timezone and Monday weeks |
+| POST /items | Create a capture, returning HTTP 201 with item and undo |
+| GET /items/:id | Single item |
+| PATCH /items/:id | Apply the fields or one action below. Returns the changed item and optional undo |
+| DELETE /items/:id | Remove an item. Returns undo |
+| GET /items/:id/attachment | Original bytes or stored preview image, with detected Content-Type. Supports single byte ranges and HTTP 206 |
+| GET /lists/shopping | Active shopping entries with id, text, checked and parent item ID in `item` |
+| GET /lists/todo | Active task objects, including checked tasks with state done |
+| POST /lists/shopping/clear | Remove checked entries. Archive exhausted shopping captures |
+| POST /lists/todo/clear | Archive done tasks |
+| POST /choose | Select a task with preference for short tasks. Returns item and undo |
+| POST /undo/:id | Restore the prior state of an item or list mutation, once within ten minutes. Returns `{}` |
+
+`GET /healthz` outside the prefix is public and returns HTTP 200 with `{"ok":true}`.
+
+## Captures and actions
+
+For text, POST a JSON object like `{"body":"milk, eggs and bread"}`. For media, send multipart form data with one `file` up to 20 MiB and optional `body`. Supported inputs include JPEG, PNG, WebP, GIF, AVIF, HEIC, MP3, MP4/M4A, Ogg/Opus, WAV, WebM, AAC and FLAC. A body is required without media and is limited to 20,000 characters. Either format accepts optional `kind` to override classification.
+
+Kinds are `link`, `video`, `shopping`, `recipe`, `contact`, `task`, `ai_snippet`, `note` and `heard`. An example creation response follows.
+
+```json
+{
+  "item": {
+    "id": "example",
+    "revision": "version",
+    "kind": "task",
+    "body": "Call Sam",
+    "title": "Call Sam",
+    "created": 1780300800000,
+    "state": "now",
+    "minutes": 5,
+    "started": 1780300800000
+  },
+  "undo": "undo-id"
+}
+```
+
+Missing `archived`, `pinned`, `short`, and `checked` flags mean false. Links may have url and description. Contacts can supply phone and email. Recipes contain ingredients and steps as string arrays. Shopping entries and tiny task steps have id, text and checked. File metadata has id, mime, ext and audio. Download by **item ID**. Mutations can affect other items, such as the next task. Refresh lists after writing.
+
+| PATCH field | Behavior |
+| --- | --- |
+| body | Replace text, preserving current kind by default and rebuilding derived fields |
+| kind | Reclassify with an explicit type |
+| pinned, archived | Boolean flags |
+| minutes | Task estimate, integer 1–1440 |
+| entry | Toggle this shopping entry ID on its parent |
+| step | Toggle a zero-based tiny step index |
+| action | One of now, next, later, done, toggle, skip, stuck, resume or ingredients |
+
+`stuck` produces 3–5 tiny steps and starts a five-minute interval when `short` is true. Otherwise the timer uses `minutes`. Count down from `started` without marking the task failed. `resume` restarts the estimate. `skip` rotates the task. `ingredients` creates and returns a shopping capture. An empty mutation can omit the undo token. Clear requests return an undo token when anything changes.
+
+Settings accept `theme` (system, light or dark), `nudges` (0, 1, 3 or 5), `quietStart` and `quietEnd` (24-hour HH:MM), and `timezone` (IANA name). For example, PATCH /me with
+
+```json
+{"theme":"dark","nudges":1,"quietStart":"21:00","quietEnd":"08:00","timezone":"America/Chicago"}
+```
+
+## Failures
+
+Errors use `{"error":"<friendly message>"}`. Expect 400 for invalid fields or uploads, 401 for missing, expired or revoked sessions, 403 for origin or permission failures, 404 for missing and other users’ objects, 409 for conflicting edits or newer changes blocking undo, 416 for invalid byte ranges, 422 for likely credentials, and 500 for unexpected failures. A 416 response has a Content-Range header and no JSON body. Avoid recording login URLs, payloads and credentials in logs.
