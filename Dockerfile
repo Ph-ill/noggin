@@ -1,4 +1,4 @@
-FROM node:24-bookworm-slim AS ui
+FROM node:25-bookworm-slim AS ui
 WORKDIR /app
 COPY package*.json ./
 RUN npm ci --include=dev
@@ -8,12 +8,12 @@ COPY public/ ./public/
 COPY index.html vite.config.js ./
 RUN npm run build
 
-FROM node:24-bookworm-slim AS dependencies
+FROM node:25-bookworm-slim AS dependencies
 WORKDIR /app
 COPY package*.json ./
 RUN npm ci --omit=dev
 
-FROM node:24-bookworm-slim
+FROM node:25-bookworm-slim
 WORKDIR /app
 ENV NODE_ENV=production PORT=8080 DATA_DIR=/data
 RUN mkdir /data && chown node:node /data
