@@ -13,6 +13,7 @@ process.env.PLAYWRIGHT_BROWSERS_PATH ||= resolve(".pw-browsers");
 const { chromium } = await import("playwright");
 const dir = "screenshots-review";
 const miniAppOnly = process.argv.includes("--miniapp");
+const categoriesOnly = process.argv.includes("--categories");
 const homeOnly = process.argv.includes("--home");
 mkdirSync(dir, { recursive: true });
 const env = {
@@ -113,6 +114,16 @@ async function miniAppReview(page, colorScheme, shot) {
     "30px",
   );
   await shot("miniapp", null, ".focus");
+  await page.getByRole("button", { name: "Settings" }).click();
+  await page.locator(".manage-link").click();
+  await page.getByLabel("Edit Tasks").click();
+  await page.locator("dialog .folder-form").waitFor();
+  await send("back_button_pressed");
+  await page.locator("dialog").waitFor({ state: "detached" });
+  await send("back_button_pressed");
+  await page.locator(".manage-link").waitFor();
+  await send("back_button_pressed");
+  await page.locator(".focus").waitFor();
   await page.locator(".focus h1 button").click();
   await page.waitForFunction(() => Telegram.WebApp.BackButton.isVisible);
   await send("back_button_pressed");
@@ -151,6 +162,105 @@ async function miniAppReview(page, colorScheme, shot) {
   await page.goto(base + "/?review=2#" + fragment);
   await page.getByText(/Send \/start/).waitFor();
   assert.equal(await page.locator("main").count(), 0);
+}
+async function categoryReview(page, s, shot) {
+  const category = (input) => s.createCategory(input).category.id;
+  const gifts = category({
+    name: "Gift ideas",
+    emoji: "🎁",
+    color: "#d26390",
+    position: 0,
+    description: "Birthday gifts",
+  });
+  const birthdays = category({
+    name: "Birthdays",
+    parentId: gifts,
+    emoji: "🎂",
+    color: "#e57f51",
+  });
+  const holidays = category({
+    name: "Holidays",
+    parentId: gifts,
+    emoji: "⭐",
+    color: "#d69a32",
+  });
+  category({ name: "Travel", emoji: "✈️", color: "#548dd4", position: 2 });
+  const save = async (body, subcategoryId) =>
+    (await s.capture({ body, categoryId: gifts, subcategoryId })).item;
+  await save("Handmade mug for Alex", holidays);
+  await save("Wildflower seeds for Mum", birthdays);
+  const item = await save("Pottery class for two", birthdays);
+  const click = (name) =>
+    page.getByRole("button", { name, exact: true }).click();
+  await page.goto(base + "/?review=1#settings");
+  await page.locator(".manage-link").click();
+  await shot("categories-list", null, ".folder-list");
+  await click("Edit Gift ideas");
+  await page
+    .locator(".folder-form textarea")
+    .fill("Birthday gifts, presents and little surprises");
+  await shot("categories-edit", null, ".folder-form");
+  await click("Save changes");
+  await page.locator("dialog").waitFor({ state: "detached" });
+  assert.match(s.category(gifts).description, /little surprises/);
+  // Start a new view without the save confirmation over the Inbox.
+  await page.reload();
+  await click("Inbox");
+  await click("Gift ideas 3");
+  await click("Birthdays 2");
+  await page.locator(".itemrow").nth(2).waitFor({ state: "detached" });
+  assert.equal(await page.locator(".itemrow").count(), 2);
+  await shot("categories-inbox", null, ".subchips");
+  await page.getByText(item.title).click();
+  await page.locator(".move-trigger").click();
+  await shot("categories-picker", null, ".move-options");
+  await page.locator(".move-options").getByText("Holidays").click();
+  await page.locator(".move-trigger").filter({ hasText: "Holidays" }).waitFor();
+  await click("Undo");
+  await page
+    .locator(".move-trigger")
+    .filter({ hasText: "Birthdays" })
+    .waitFor();
+  await page.locator("header .back").click();
+  await page.locator(".subchips [aria-pressed=true]").waitFor();
+  await click("Settings");
+  await page.locator(".manage-link").click();
+  await click("Add category");
+  await page.getByLabel("Name", { exact: true }).fill("Reading");
+  await page.locator(".swatches").getByText("📚").click();
+  await click("Mint");
+  await page.locator("dialog .primary").click();
+  await click("Edit Reading");
+  await click("Add subcategory");
+  await page.getByText("Inside Reading").waitFor();
+  assert.equal(await page.getByLabel("Name", { exact: true }).inputValue(), "");
+  assert.equal(
+    await page.getByLabel("Emoji", { exact: true }).inputValue(),
+    "📁",
+  );
+  await page.getByLabel("Name", { exact: true }).fill("Fiction");
+  await page.locator("dialog .primary").click();
+  await click("Edit Fiction");
+  await click("Hide");
+  await page.getByText(/Hidden · tap/).waitFor();
+  await click("Edit Fiction");
+  await click("Restore");
+  await click("Edit Reading");
+  await click("Delete");
+  await page.locator("dialog .primary").click();
+  await page.getByLabel("Edit Reading").waitFor({ state: "detached" });
+  await click("Undo");
+  await page.getByLabel("Edit Fiction").waitFor();
+  await click("Move Reading up");
+  await page.getByText("Order updated").waitFor();
+  assert.equal(s.categories().at(-2).name, "Reading");
+  await click("Capture");
+  await page.getByLabel("Capture text").fill("A novel for the weekend");
+  await click("Save");
+  await click("Move");
+  await page.locator(".move-options").getByText("Fiction").click();
+  await page.getByText("Moved to Fiction").waitFor();
+  assert.equal(s.category((await s.items())[0].subcategoryId).name, "Fiction");
 }
 async function telegramMock(page, items, theme) {
   const [text, rows, { entities }] = homeCard(items);
@@ -239,7 +349,10 @@ try {
         await page.waitForTimeout(105);
         await page.screenshot({
           path: dir + "/" + name + "-" + colorScheme + ".png",
-          scale: homeOnly || miniAppOnly ? "css" : "device",
+          scale:
+            homeOnly || miniAppOnly || name.startsWith("categories-")
+              ? "css"
+              : "device",
           animations: name === "done" ? "allow" : "disabled",
         });
         assert.deepEqual(errors, []);
@@ -250,13 +363,19 @@ try {
         await context.close();
         return;
       }
-      if (!homeOnly) await shot("login", null, ".login");
+      if (!homeOnly && !categoriesOnly) await shot("login", null, ".login");
       const u = await (
         await context.request.post(base + "/api/v1/dev/login", {
           data: { name: colorScheme },
         })
       ).json();
       const s = service.scoped(u.id);
+      if (categoriesOnly) {
+        await categoryReview(page, s, shot);
+        assert.deepEqual(errors, []);
+        await context.close();
+        return;
+      }
       const seed = async (body, kind, buffer) =>
         (await s.capture({ body, kind }, buffer)).item;
       const task = await seed("Reply to Jamie’s email 10 min");
@@ -297,7 +416,13 @@ try {
         await page.goto(base + "/?review=1#inbox");
         await shot("inbox-categories", null, ".inbox .itemrow");
         assert.deepEqual(
-          await page.locator(".chips button").allTextContents(),
+          await page.locator(".chips button").evaluateAll((buttons) =>
+            buttons.map((button) => {
+              const copy = button.cloneNode(true);
+              copy.querySelector("i")?.remove();
+              return copy.textContent;
+            }),
+          ),
           [
             "All13",
             "Tasks5",
@@ -417,6 +542,9 @@ try {
       const other = colorScheme === "light" ? "dark" : "light";
       await page.locator(".segment button").filter({ hasText: other }).click();
       await page.waitForSelector('html[data-theme="' + other + '"]');
+      await page.emulateMedia({ colorScheme });
+      s.settings({ theme: colorScheme });
+      await categoryReview(page, s, shot);
       assert.deepEqual(errors, []);
       await context.close();
       console.log(colorScheme + " screenshots complete");

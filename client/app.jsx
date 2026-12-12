@@ -56,7 +56,13 @@ import {
   LoaderCircle,
 } from "lucide-react";
 import { Buddy, Scene, Mini } from "./art";
-import { categories, inbox } from "../shared/inbox.js";
+import {
+  CategoryBadge,
+  Manager,
+  CategoryEditor,
+  MovePicker,
+} from "./categories";
+import { inbox, locationOf } from "../shared/inbox.js";
 import {
   inTelegram,
   telegram,
@@ -100,9 +106,10 @@ function go(path) {
 function parentView(path) {
   const [page, id, ...parent] = path.split("/");
   if (page === "item") return parent.join("/") || "inbox";
+  if (page === "categories") return [id, ...parent].join("/") || "settings";
   if (page === "settings") return [id, ...parent].join("/") || "now";
   if (page === "pile") return "now";
-  if (page === "inbox" && id) return "inbox";
+  if (page === "inbox" && id) return parent.length ? "inbox/" + id : "inbox";
   if (page === "todo" || page === "shopping") return "lists";
 }
 async function api(path, method = "GET", data) {
@@ -125,6 +132,7 @@ function useDelay(fn, deps, ms = 300) {
 function App() {
   const [user, setUser] = state(),
     [items, setItems] = state([]),
+    [tree, setTree] = state([]),
     [path, setPath] = state(route),
     [sheet, open] = state(null),
     [toast, notify] = state(null),
@@ -172,10 +180,14 @@ function App() {
     try {
       const me = await api("me");
       if (inTelegram && me.id !== telegramId.current) throw Error();
-      const all = await api("items");
+      const [all, folders] = await Promise.all([
+        api("items"),
+        api("categories"),
+      ]);
       if (generation.current === n) {
         setUser(me);
         setItems(all);
+        setTree(folders);
       }
     } catch (e) {
       if (n === generation.current) {
@@ -276,7 +288,7 @@ function App() {
       await refresh();
       return result;
     } catch (e) {
-      notify({ message: e.message });
+      notify({ message: e.message, error: true });
     }
   }
   const patch = (x, data, message) =>
@@ -292,6 +304,7 @@ function App() {
   const value = {
     user,
     items,
+    tree,
     refresh,
     open,
     notify,
@@ -334,7 +347,13 @@ function App() {
           {page === "now" ? (
             <Now />
           ) : page === "inbox" ? (
-            <InboxPage category={id} />
+            <InboxPage category={id} subcategory={path.split("/")[2]} />
+          ) : page === "categories" ? (
+            <>
+              <Top back={parentView(path)} label="Settings" />
+              <Title mode="book">Categories</Title>
+              <Manager app={value} />
+            </>
           ) : page === "find" ? (
             <Find />
           ) : page === "settings" ? (
@@ -373,8 +392,24 @@ function App() {
           <Sheet>
             {sheet === "capture" ? (
               <Capture />
+            ) : sheet.edit ? (
+              <CategoryEditor
+                key={sheet.edit.id || "new:" + (sheet.edit.parentId || "")}
+                initial={sheet.edit}
+                app={value}
+              />
+            ) : sheet.move ? (
+              <MovePicker
+                item={items.find((x) => x.id === sheet.move)}
+                app={value}
+              />
             ) : (
               <Kinds item={items.find((x) => x.id === sheet)} />
+            )}
+            {(sheet.edit || sheet.move) && toast?.error && (
+              <p className="dialog-error" role="alert">
+                {toast.message}
+              </p>
             )}
           </Sheet>
         )}
@@ -382,14 +417,10 @@ function App() {
           <div className="toast" role="status">
             <span>{toast.message}</span>
             {toast.fix && (
-              <button
-                onClick={() => {
-                  open(toast.fix);
-                  notify(null);
-                }}
-              >
-                Fix
-              </button>
+              <>
+                <button onClick={() => open({ move: toast.fix })}>Move</button>
+                <button onClick={() => open(toast.fix)}>Fix</button>
+              </>
             )}
             {toast.undo && (
               <button
@@ -706,7 +737,8 @@ function Badge({ item }) {
   );
 }
 function Card({ x, groupedByDay }) {
-  const { user, path } = useApp();
+  const { user, path, tree } = useApp();
+  const folder = locationOf(tree, x);
   const sub = x.url
     ? new URL(x.url).hostname.replace(/^www\./, "")
     : x.kind === "contact"
@@ -725,12 +757,17 @@ function Card({ x, groupedByDay }) {
       className="card itemrow"
       onClick={() => go("item/" + x.id + "/" + path)}
     >
-      <Badge item={x} />
+      {folder.category &&
+      !(x.file && x.kind === "note" && folder.category.builtIn) ? (
+        <CategoryBadge category={folder.category} />
+      ) : (
+        <Badge item={x} />
+      )}
       <span className="fill">
         <strong>{x.title}</strong>
         <small>
           {x.pinned && <Pin size={13} />}
-          {type(x)[0]}
+          {folder.path || type(x)[0]}
           {sub && " · " + sub}
         </small>
       </span>
@@ -763,9 +800,9 @@ const inboxViews = {
   pinned: ["Pinned", Pin, "purple"],
   archived: ["Archived", Archive, ""],
 };
-function InboxPage({ category }) {
-  const { items, user } = useApp();
-  const { all, groups } = inbox(items);
+function InboxPage({ category, subcategory }) {
+  const { items, user, tree } = useApp();
+  const { all, groups } = inbox(items, tree);
   const filters = new Map([
     ["all", all],
     ...groups,
@@ -773,7 +810,27 @@ function InboxPage({ category }) {
     ["archived", items.filter((x) => x.archived)],
   ]);
   const filter = filters.has(category) ? category : "all";
-  const results = filters.get(filter);
+  const parent = tree.find((c) => c.id === filter);
+  const children = parent?.subcategories.filter((c) => !c.archived) || [];
+  const child = children.find((c) => c.id === subcategory);
+  const selected = ref();
+  const selectedChild = ref();
+  effect(() => {
+    // On return from detail, bring offscreen chips back into their own scroll area.
+    for (const button of [selected.current, selectedChild.current]) {
+      if (!button) continue;
+      const group = button.parentElement;
+      const row = button.getBoundingClientRect();
+      const area = group.getBoundingClientRect();
+      if (row.top < area.top) group.scrollTop += row.top - area.top;
+      else if (row.bottom > area.bottom)
+        group.scrollTop += row.bottom - area.bottom;
+    }
+  }, [filter, child?.id]);
+  const captures = filters.get(filter);
+  const results = child
+    ? captures.filter((x) => x.subcategoryId === child.id)
+    : captures;
   const day = new Intl.DateTimeFormat("en-US", {
     timeZone: user.settings.timezone,
     month: "short",
@@ -787,21 +844,56 @@ function InboxPage({ category }) {
       <Title mode="book">Inbox</Title>
       <div className="chips" role="group" aria-label="Filter inbox">
         {Array.from(filters, ([key, captures]) => {
-          const [name, Icon, color] = inboxViews[key] || types[key];
+          const folder = tree.find((c) => c.id === key);
+          const [name, Icon, color] = inboxViews[key] || [];
           return (
             <button
               key={key}
+              ref={key === filter ? selected : null}
               className={color}
               aria-pressed={key === filter}
               onClick={() => go(key === "all" ? "inbox" : "inbox/" + key)}
             >
-              <Icon size={16} />
-              {categories[key]?.[0] || name}
+              {folder ? (
+                <i aria-hidden="true" style={{ "--accent": folder.color }}>
+                  {folder.emoji}
+                </i>
+              ) : (
+                <Icon size={16} />
+              )}
+              {folder?.name || name}
               <span>{captures.length}</span>
             </button>
           );
         })}
       </div>
+      {!!children.length && (
+        <div
+          className="chips subchips"
+          style={{ "--accent": parent.color }}
+          role="group"
+          aria-label="Filter subcategories"
+        >
+          {children.map((c) => (
+            <button
+              key={c.id}
+              ref={c === child ? selectedChild : null}
+              aria-pressed={c === child}
+              onClick={() =>
+                go("inbox/" + filter + (c === child ? "" : "/" + c.id))
+              }
+            >
+              <i aria-hidden="true" style={{ "--accent": c.color }}>
+                {c.emoji}
+              </i>
+              {c.name}
+              <span>
+                {captures.filter((x) => x.subcategoryId === c.id).length}
+              </span>
+            </button>
+          ))}
+        </div>
+      )}
       <div className="stack">
         {results.map((x, i) => (
           <React.Fragment key={x.id}>
@@ -816,7 +908,13 @@ function InboxPage({ category }) {
         ))}
       </div>
       {!results.length && (
-        <Empty>Nothing here yet. Tap + to save something.</Empty>
+        <Empty>
+          {parent
+            ? "Nothing in " +
+              (child || parent).name +
+              " yet. Tap Move on a saved item to put it here."
+            : "Nothing here yet. Tap + to save something."}
+        </Empty>
       )}
     </>
   );
@@ -1049,7 +1147,7 @@ function Sheet({ children }) {
   );
 }
 function Capture() {
-  const { share, close, notify, refresh } = useApp();
+  const { share, close, notify, refresh, tree } = useApp();
   const [text, set] = state(share?.body || ""),
     [file, attach] = state(share?.file),
     [error, warn] = state(""),
@@ -1107,10 +1205,7 @@ function Capture() {
       haptic(true);
       const x = r.item;
       notify({
-        message:
-          x.kind === "shopping"
-            ? "Added to Shopping"
-            : "Saved as " + type(x)[0],
+        message: "Saved in " + (locationOf(tree, x).path || type(x)[0]),
         fix: x.id,
         undo: r.undo,
       });
@@ -1287,7 +1382,7 @@ function Editor({ x }) {
   );
 }
 function Detail({ x }) {
-  const { items, notify, user, patch, run, open, path } = useApp();
+  const { items, notify, user, patch, run, open, path, tree } = useApp();
   const [edit, toggle] = state(false);
   const back = parentView(path);
   const parent = back.split("/")[0];
@@ -1306,6 +1401,7 @@ function Detail({ x }) {
         <Empty>That item is no longer here.</Empty>
       </>
     );
+  const folder = locationOf(tree, x);
   const note = ["note", "heard", "ai_snippet"].includes(x.kind);
   return (
     <>
@@ -1333,6 +1429,11 @@ function Detail({ x }) {
         </button>
         <time>{dateOf(x.created, user.settings.timezone)}</time>
       </div>
+      <button className="move-trigger" onClick={() => open({ move: x.id })}>
+        {folder.category && <CategoryBadge category={folder.category} />}
+        <span className="fill">{folder.path}</span> Move{" "}
+        <ChevronDown size={17} />
+      </button>
       {x.kind === "contact" && (
         <div className="initials">
           {x.title
@@ -1560,6 +1661,18 @@ function Preferences() {
           </button>
         ))}
       </div>
+      <button
+        className="card row manage-link"
+        onClick={() => go("categories/" + path)}
+      >
+        <span className="badge peach">
+          <Layers size={22} />
+        </span>
+        <span className="fill">
+          Categories<small>Add, arrange or hide</small>
+        </span>
+        <ChevronRight />
+      </button>
       <h3>Gentle nudges</h3>
       <section className="card rows prefs">
         <div>

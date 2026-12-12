@@ -12,10 +12,12 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import { EventEmitter } from "node:events";
-import { randomBytes, createHmac } from "node:crypto";
+import { randomBytes, createHmac, createHash } from "node:crypto";
 import { fileTypeFromBuffer } from "file-type";
 import { z } from "zod";
 import { kinds, sensitive, local, inPeriod } from "./parse.js";
+import { defaults as defaultCategories } from "../shared/inbox.js";
+import { categoryActions, findCategory, validLocation } from "./categories.js";
 import { provider, preview } from "./providers.js";
 
 export function ensure(
@@ -30,6 +32,7 @@ const found = (x) => {
   return x;
 };
 const uid = () => randomBytes(9).toString("base64url");
+const treeHash = (tree) => createHash("sha256").update(tree).digest("hex");
 const undoWindow = 10 * 60 * 1000;
 const value = z.string().trim().min(1).max(20000);
 const time = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/);
@@ -53,8 +56,18 @@ const settingsSchema = z
   })
   .partial()
   .strict();
+const assignment = z.object({
+  categoryId: z.string().min(1).optional(),
+  subcategoryId: z.string().min(1).nullable().optional(),
+});
+const readItem = ({ doc }) => {
+  const item = JSON.parse(doc);
+  item.categoryId ??= item.kind;
+  return item;
+};
 const patchSchema = z
   .object({
+    ...assignment.shape,
     body: value,
     kind: z.enum(kinds),
     pinned: z.boolean(),
@@ -89,6 +102,17 @@ export function createService(env, options = {}) {
  CREATE VIRTUAL TABLE IF NOT EXISTS search USING fts5(user_id UNINDEXED,id UNINDEXED,content,tokenize='unicode61 remove_diacritics 2');
  CREATE TABLE IF NOT EXISTS undos(user_id TEXT,id TEXT PRIMARY KEY,changes TEXT,expires INTEGER);
  CREATE TABLE IF NOT EXISTS bot_state(user_id TEXT,key TEXT,data TEXT,PRIMARY KEY(user_id,key));`);
+  // Virtual defaults leave every pre-category item and undo record untouched.
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    db.exec(`CREATE TABLE IF NOT EXISTS category_config(
+      user_id TEXT PRIMARY KEY, tree TEXT NOT NULL
+    ); COMMIT`);
+  } catch (error) {
+    if (db.isTransaction) db.exec("ROLLBACK");
+    db.close();
+    throw error;
+  }
   const events = new EventEmitter();
   events.setMaxListeners(0);
   const ai = provider(env, db, events);
@@ -180,16 +204,16 @@ export function createService(env, options = {}) {
     const rows = () =>
       statement("SELECT doc FROM items WHERE user_id=? ORDER BY rowid DESC")
         .all(id)
-        .map((r) => JSON.parse(r.doc));
+        .map(readItem);
     function get(key) {
       me();
-      return JSON.parse(
+      return readItem(
         found(
           statement("SELECT doc FROM items WHERE user_id=? AND id=?").get(
             id,
             key,
           ),
-        ).doc,
+        ),
       );
     }
     function write(key, item) {
@@ -214,12 +238,44 @@ export function createService(env, options = {}) {
         ].join(" "),
       );
     }
+    function categories() {
+      me();
+      const row = statement(
+        "SELECT tree FROM category_config WHERE user_id=?",
+      ).get(id);
+      return row ? JSON.parse(row.tree) : structuredClone(defaultCategories);
+    }
+    function destination(data, old) {
+      const { categoryId, subcategoryId } = assignment.parse(data);
+      if (categoryId === undefined && subcategoryId === undefined) return;
+      const tree = categories();
+      const child = subcategoryId && found(findCategory(tree, subcategoryId));
+      const target = {
+        categoryId: categoryId ?? child?.parentId ?? old?.categoryId,
+      };
+      ensure(target.categoryId, "Choose a parent category.");
+      const parent = found(tree.find((c) => c.id === target.categoryId));
+      if (child) target.subcategoryId = child.id;
+      target.kind = parent.kind;
+      ensure(
+        !data.kind || data.kind === parent.kind,
+        "Choose a matching type.",
+      );
+      ensure(
+        validLocation(tree, target, true),
+        "Choose a visible category and one of its subcategories.",
+      );
+      return target;
+    }
     // Synchronous unit of work. Only changed documents go in the short-lived undo record.
     function change(fn, undoId) {
       me();
       const before = new Map(rows().map((x) => [x.id, x]));
       const map = structuredClone(before);
-      const item = fn(map);
+      const tree = categories();
+      const previousTree = JSON.stringify(tree);
+      const item = fn(map, tree);
+      const nextTree = JSON.stringify(tree);
       const now = Date.now();
       const tasks = [...map.values()].filter(
         (t) => t.kind === "task" && !t.archived && t.state !== "done",
@@ -233,6 +289,13 @@ export function createService(env, options = {}) {
       const changes = [];
       db.exec("BEGIN IMMEDIATE");
       try {
+        if (previousTree !== nextTree) {
+          statement("INSERT OR REPLACE INTO category_config VALUES(?,?)").run(
+            id,
+            nextTree,
+          );
+          changes.push({ tree: previousTree, after: treeHash(nextTree) });
+        }
         for (const key of new Set([...map.keys(), ...before.keys()])) {
           const prev = before.get(key),
             next = map.get(key);
@@ -278,17 +341,20 @@ export function createService(env, options = {}) {
       id: uid(),
       created: Date.now(),
       body,
+      categoryId: fields.kind,
       ...fields,
       file,
       ...(fields.entries ? { entries: entries(fields.entries) } : {}),
       ...(fields.kind === "task" ? { state: "next" } : {}),
     });
-    async function capture({ body = "", kind }, buffer) {
+    async function capture(input, buffer) {
+      let { body = "", kind } = input;
       me();
       z.string().max(20000).parse(body);
       body = body.trim();
       if (kind !== undefined) z.enum(kinds).parse(kind);
       check(body);
+      const target = destination(input);
       let file,
         bytes = buffer;
       if (buffer) {
@@ -304,7 +370,11 @@ export function createService(env, options = {}) {
         } else body ||= "Photo";
       }
       value.parse(body);
-      const fields = await ai.classify(body, kind);
+      const fields = await ai.classify(
+        body,
+        target?.kind ?? kind,
+        categories(),
+      );
       if (["link", "video"].includes(fields.kind) && fields.url) {
         const { image, ...meta } = await (options.preview || preview)(
           fields.url,
@@ -317,6 +387,12 @@ export function createService(env, options = {}) {
         }
       }
       const item = make(body, fields, file);
+      // The category may have disappeared during transcription, AI or preview.
+      if (target) Object.assign(item, destination(input));
+      else if (!validLocation(categories(), item, true)) {
+        item.categoryId = item.kind;
+        delete item.subcategoryId;
+      }
       if (options.created) item.created = options.created(rows().length);
       me();
       if (file)
@@ -334,15 +410,16 @@ export function createService(env, options = {}) {
       const old = get(key);
       const body = data.body ?? old.body;
       check(body);
+      const target = destination(data, old);
+      const kind = target?.kind ?? data.kind ?? old.kind;
       const fresh =
-        (data.kind && data.kind !== old.kind) ||
-        (data.body && body !== old.body)
-          ? make(body, await ai.classify(body, data.kind || old.kind), old.file)
+        kind !== old.kind || (data.body && body !== old.body)
+          ? make(body, await ai.classify(body, kind), old.file)
           : null;
       if (data.action === "stuck") ensure(old.kind === "task");
       const steps =
         data.action === "stuck" && !old.tiny ? await ai.steps(old.title) : null;
-      return change((map) => {
+      return change((map, tree) => {
         let x = found(map.get(key));
         ensure(
           x.revision === old.revision,
@@ -362,8 +439,22 @@ export function createService(env, options = {}) {
             created: x.created,
             pinned: x.pinned,
             archived: x.archived,
+            ...(kind === old.kind && {
+              categoryId: old.categoryId,
+              subcategoryId: old.subcategoryId,
+            }),
           };
           map.set(key, x);
+        }
+        if (target) {
+          ensure(
+            validLocation(tree, target, true),
+            "That category changed. Try again.",
+            409,
+          );
+          x.categoryId = target.categoryId;
+          if (target.subcategoryId) x.subcategoryId = target.subcategoryId;
+          else delete x.subcategoryId;
         }
         for (const k of ["pinned", "archived", "minutes"])
           if (data[k] !== undefined) x[k] = data[k];
@@ -433,6 +524,7 @@ export function createService(env, options = {}) {
         .reverse();
     }
     return {
+      ...categoryActions({ categories, change, uid, ensure, found, check }),
       me,
       get,
       capture,
@@ -462,7 +554,18 @@ export function createService(env, options = {}) {
           )?.data || "null",
         );
       },
-      async items(query = "", kind) {
+      async items(query = "", kind, filter = {}) {
+        const { categoryId, subcategoryId } = assignment.parse(filter);
+        if (categoryId || subcategoryId) {
+          const tree = categories();
+          if (categoryId) found(tree.find((c) => c.id === categoryId));
+          if (subcategoryId) {
+            const sub = found(findCategory(tree, subcategoryId));
+            ensure(
+              sub.parentId && (!categoryId || sub.parentId === categoryId),
+            );
+          }
+        }
         const { timezone } = me().settings;
         ensure(query.length <= 500);
         check(query);
@@ -474,10 +577,12 @@ export function createService(env, options = {}) {
               "SELECT i.doc FROM search JOIN items i ON i.id=search.id AND i.user_id=search.user_id WHERE search.user_id=? AND search MATCH ? ORDER BY rank,i.rowid DESC",
             )
               .all(id, words.map((w) => '"' + w + '"*').join(" AND "))
-              .map((r) => JSON.parse(r.doc))
+              .map(readItem)
           : rows().sort((a, b) => b.created - a.created);
         return results.filter(
           (x) =>
+            (!categoryId || x.categoryId === categoryId) &&
+            (!subcategoryId || x.subcategoryId === subcategoryId) &&
             (!kind || x.kind === kind) &&
             (!parsed.kind || x.kind === parsed.kind) &&
             inPeriod(x.created, parsed.period, timezone),
@@ -524,13 +629,24 @@ export function createService(env, options = {}) {
         return patch(selected.id, { action: "now" });
       },
       undo(token) {
-        return change((map) => {
+        return change((map, tree) => {
           const data = found(
             statement(
               "SELECT changes FROM undos WHERE user_id=? AND id=? AND expires>?",
             ).get(id, token, Date.now()),
           );
-          for (const { key, prev, after } of JSON.parse(data.changes)) {
+          for (const { key, prev, after, tree: prior } of JSON.parse(
+            data.changes,
+          )) {
+            if (prior) {
+              ensure(
+                treeHash(JSON.stringify(tree)) === after,
+                "Categories changed. Undo the newer edit first.",
+                409,
+              );
+              tree.splice(0, tree.length, ...JSON.parse(prior));
+              continue;
+            }
             ensure(
               map.get(key)?.revision === after,
               "A newer edit is here. Undo that one first.",
@@ -539,6 +655,11 @@ export function createService(env, options = {}) {
             if (prev) map.set(key, prev);
             else map.delete(key);
           }
+          ensure(
+            [...map.values()].every((x) => validLocation(tree, x)),
+            "That category changed. Undo the newer change first.",
+            409,
+          );
         }, token);
       },
     };

@@ -1,0 +1,263 @@
+.manage-link {
+  margin-top: 24px;
+}
+.folder-badge,
+.inbox .chips i {
+  font: 22px/1 system-ui;
+  background: color-mix(in srgb, var(--accent) 21%, var(--panel));
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 44px;
+  height: 44px;
+  border-radius: 15px;
+}
+.inbox .chips button {
+  min-height: 48px;
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  flex-basis: auto;
+  padding: 0 9px;
+  gap: 6px;
+}
+.inbox .chips i {
+  font-size: 14px;
+  width: 23px;
+  height: 23px;
+  border-radius: 9px;
+}
+.inbox .chips {
+  max-height: 264px;
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+.inbox .subchips {
+  margin-top: -7px;
+  border-left: 3px solid color-mix(in srgb, var(--accent) 65%, var(--panel));
+  padding-left: 10px;
+  max-height: 156px;
+}
+.inbox .subchips button:not([aria-pressed="true"]) {
+  background: var(--soft);
+  border-color: transparent;
+}
+.categories .add-folder {
+  margin: 0 0 22px;
+}
+.folder-list {
+  display: grid;
+  gap: 10px;
+  grid-template-columns: minmax(0, 1fr);
+}
+.folder-row {
+  display: flex;
+  align-items: center;
+  padding: 0 6px 0 14px;
+}
+.folder-row.child {
+  border-top: 1px solid var(--line);
+  margin: 0 8px 0 26px;
+  padding: 0 0 0 10px;
+}
+.folder-row button:first-child {
+  flex: 1;
+  min-height: 76px;
+  gap: 12px;
+  padding-right: 6px;
+}
+.folder-row.child button:first-child {
+  min-height: 66px;
+}
+.folder-row button + button {
+  width: 48px;
+  color: var(--primary);
+}
+.folder-row button:disabled {
+  opacity: 0.28;
+}
+.folder-row.child .folder-badge,
+.move-trigger .folder-badge,
+.move-options .child .folder-badge {
+  width: 34px;
+  height: 34px;
+  font-size: 18px;
+  border-radius: 12px;
+}
+.folder-form h2 {
+  padding-right: 50px;
+  overflow-wrap: anywhere;
+}
+.folder-form p,
+.folder-form small,
+.inbox .empty,
+.toast span {
+  overflow-wrap: anywhere;
+}
+.toast:has(button:nth-of-type(3)) {
+  gap: 8px;
+  padding-inline: 13px;
+}
+.toast span {
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.folder-form label {
+  display: block;
+  font-size: 14px;
+  font-weight: 850;
+  margin-top: 15px;
+}
+.folder-form label.row {
+  display: flex;
+  padding: 0;
+  margin: 6px 0 -10px;
+}
+.folder-form label span {
+  float: right;
+  color: var(--muted);
+  font-weight: 650;
+}
+.folder-form input,
+.folder-form textarea {
+  padding: 11px 14px;
+  border-radius: 16px;
+  margin-top: 6px;
+  border: 1px solid var(--border);
+  width: 100%;
+  font-size: 16px;
+  background: var(--bg);
+  display: block;
+  resize: none;
+  font-weight: 700;
+}
+.folder-form input {
+  height: 52px;
+}
+.folder-name {
+  display: grid;
+  grid-template-columns: 58px 1fr;
+  gap: 12px;
+}
+.folder-name .emoji-input {
+  font-size: 25px;
+  text-align: center;
+  padding: 0;
+  background: color-mix(in srgb, var(--accent) 20%, var(--panel));
+  border-color: transparent;
+}
+.folder-form h3 {
+  margin: 14px 0 0;
+}
+.swatches {
+  display: grid;
+  grid-template-columns: repeat(6, 1fr);
+  margin: 6px -3px 0;
+}
+.swatches button {
+  font-size: 23px;
+  border-radius: 15px;
+}
+.swatches i {
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  color: white;
+}
+.swatches button[aria-pressed="true"] {
+  background: var(--lav);
+  box-shadow: inset 0 0 0 2px var(--primary);
+}
+.folder-actions {
+  display: flex;
+  border-top: 1px solid var(--line);
+  margin-top: 8px;
+  padding-top: 6px;
+  color: var(--muted);
+}
+.folder-actions button {
+  flex: 1;
+}
+.folder-form .pair .primary {
+  margin: 0;
+}
+.folder-form button.full {
+  margin-top: 8px;
+  color: var(--primary);
+}
+.move-trigger {
+  width: 100%;
+  margin: 0 0 18px;
+  background: var(--soft);
+  color: var(--primary);
+  padding: 10px 14px;
+  border-radius: 18px;
+  font-size: 14px;
+}
+.move-trigger .fill,
+.move-options .fill {
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+.move-options button {
+  width: 100%;
+  padding: 7px 10px;
+  border-radius: 18px;
+  gap: 13px;
+  min-height: 60px;
+}
+.move-options .child {
+  padding-left: 38px;
+  font-size: 15px;
+}
+.move-options button[aria-pressed="true"] {
+  background: var(--lav);
+  color: var(--primary);
+}
+.move-options small {
+  margin: 0;
+}
+@media (max-width: 335px) {
+  .swatches {
+    grid-template-columns: repeat(5, 1fr);
+  }
+}
+
+.inbox:has(.subchips) .title {
+  height: 56px;
+}
+.inbox:has(.subchips) .title svg {
+  width: 72px;
+}
+dialog .move-hint {
+  margin: 12px 0 16px;
+  max-width: 34ch;
+}
+.move-options .child {
+  position: relative;
+}
+.move-options .child::before {
+  content: "";
+  border-left: 2px solid var(--border);
+  border-bottom: 2px solid var(--border);
+  border-radius: 0 0 0 8px;
+  width: 10px;
+  height: 12px;
+  position: absolute;
+  left: 16px;
+  top: 15px;
+}
+.move-options
+  button:not(.child)
+  + button:not(.child):not([aria-pressed="true"]) {
+  border-top: 1px solid var(--line);
+  border-radius: 0;
+}
+[data-theme="dark"] .folder-badge,
+[data-theme="dark"] .inbox .chips i {
+  background: color-mix(in srgb, var(--accent) 32%, #383647);
+}

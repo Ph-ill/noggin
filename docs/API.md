@@ -24,9 +24,15 @@ Every other API call requires an approved user and one of these credentials. The
 | GET /me | Current user with id, name, status, admin and settings |
 | PATCH /me | Partial settings object. Returns the updated user |
 | DELETE /session | Revokes the current session and clears the cookie. Returns `{"ok":true}` |
-| GET /events | SSE stream. Each `data: changed` means refetch items and settings. Heartbeats are comments. Reconnect after interruptions |
+| GET /events | SSE stream. Each `data: changed` means refetch items, categories and settings. Heartbeats are comments. Reconnect after interruptions |
+| GET /categories | Ordered array of the current user’s categories with nested subcategories, including hidden entries |
+| GET /categories/:id | One category or subcategory |
+| POST /categories | Create a category or subcategory. Returns HTTP 201 with `{category, undo}` |
+| PATCH /categories/:id | Update, reorder, hide or restore. Returns `{category, undo?}` |
+| DELETE /categories/:id | Delete a custom branch and reassign its items. Returns `{undo}` |
 | GET /items | Array of all items, newest first, including archived items |
 | GET /items?kind=recipe&q=pasta | Optional exact kind filter and/or plain-language query up to 500 characters. Full-text matches ordered by FTS5 rank. Time filters use the account timezone and Monday weeks |
+| GET /items?categoryId=recipe&subcategoryId=child-id | Optional exact location filters, combinable with `kind` and `q`. A parent filter alone includes all its children |
 | POST /items | Create a capture, returning HTTP 201 with item and undo |
 | GET /items/:id | Single item |
 | PATCH /items/:id | Apply the fields or one action below. Returns the changed item and optional undo |
@@ -37,9 +43,45 @@ Every other API call requires an approved user and one of these credentials. The
 | POST /lists/shopping/clear | Remove checked entries. Archive exhausted shopping captures |
 | POST /lists/todo/clear | Archive done tasks |
 | POST /choose | Select a task with preference for short tasks. Returns item and undo |
-| POST /undo/:id | Restore the prior state of an item or list mutation, once within ten minutes. Returns `{}` |
+| POST /undo/:id | Restore the prior state of an item, list or category mutation, once within ten minutes. Returns `{}` |
 
 `GET /healthz` outside the prefix is public and returns HTTP 200 with `{"ok":true}`.
+
+## Categories
+
+An item's `kind` determines its behaviour and derived fields. Its `categoryId` selects a top-level category of that kind. An optional `subcategoryId` selects a child of that parent. For example, a shopping list moved to a custom shopping category keeps its checked entries and stays in `GET /lists/shopping`. Display names, emoji, colours and order can change independently of the kind. Use IDs for references.
+
+Every user starts with nine built-ins whose IDs equal their kinds. `GET /categories` returns parents in display order, each with a `subcategories` array in display order. Children have `parentId` instead of `subcategories`. Both levels have `id`, `kind`, `builtIn`, `name`, `emoji`, `color`, `description` and `archived`. For example, send this body to `POST /categories` to add a child to Recipes.
+
+```json
+{
+  "parentId": "recipe",
+  "name": "Dinners",
+  "emoji": "🍲",
+  "color": "#419d83",
+  "description": "Weeknight soups and stews",
+  "position": 0
+}
+```
+
+Use the returned `category.id` as the child ID. To create a top-level category, omit `parentId` and optionally supply `kind` (default `note`). Children inherit the parent's kind. Neither field can change after creation. The server assigns `id` and `builtIn`.
+
+| POST or PATCH field | Rules |
+| --- | --- |
+| name | Required on create. Trimmed, 1–40 UTF-16 code units, unique among siblings ignoring case. Control characters, `>` and `›` are reserved |
+| emoji | One Unicode emoji, including supported sequences. Defaults to 📁 |
+| color | Hex string `#RRGGBB`. Defaults to the parent’s colour or violet for a new parent |
+| description | Optional sorting examples up to 160 UTF-16 code units. Send an empty string to clear |
+| archived | Boolean. Defaults to false. Set true to hide a category, false to restore |
+| position | Zero-based destination index among all siblings, including hidden ones. Omit to append on create or retain order on edit |
+
+There are at most 40 parents including the nine built-ins and 12 children per parent. Hidden entries count toward the limits. Hide a branch to exclude it from category chips, automatic custom sorting, Move and Telegram Home. This does not archive the captures. Item reads, including explicit location filters, still return them. A hidden built-in remains the fallback for its kind. Credentials detected in names or examples are rejected with 422. When classification is enabled, [sorting limits](../README.md#sorting-and-upgrades) apply to the category data shared with the model.
+
+**Assigning items.** JSON and multipart `POST /items` accept `categoryId` and `subcategoryId`, as does JSON `PATCH /items/:id`. For example, send `{"categoryId":"recipe","subcategoryId":"child-id"}`. A child ID alone implies its parent. Sending only a parent ID clears the child. To stay in the same parent and clear the child, PATCH `{"subcategoryId":null}`. An explicit destination sets the kind and bypasses automatic sorting. Any explicit kind must agree. Nonexistent or foreign IDs return 404. Mismatched paths and assignments to hidden destinations return 400. A move across kinds rebuilds derived fields from the body and preserves the item ID, creation time, attachment, pin and archive flags.
+
+**Deletion and Undo.** Confirm deletion in the client before calling DELETE. Built-ins can be hidden but cannot be deleted. Deleting a child moves its items up to its parent. Deleting a custom parent removes its children and moves all affected items to the built-in category of the same kind, including archived items. The tree and item updates are atomic. POST the owner’s undo token to `/undo/:id` within ten minutes. A conflicting category edit, changed item or dangling assignment blocks the entire Undo with 409. Refetch categories and items after mutations.
+
+**Upgrade compatibility.** Startup uses an idempotent SQLite transaction to add `category_config(user_id, tree)`. A missing row supplies the original ordered defaults until the first category change. Legacy items without a stored `categoryId` return their kind as the ID. Startup does not rewrite existing item JSON, FTS rows or Undo history. Existing kind filters and list endpoints continue to work across all categories of that kind.
 
 ## Captures and actions
 
@@ -53,6 +95,7 @@ Kinds are `link`, `video`, `shopping`, `recipe`, `contact`, `task`, `ai_snippet`
     "id": "example",
     "revision": "version",
     "kind": "task",
+    "categoryId": "task",
     "body": "Call Sam",
     "title": "Call Sam",
     "created": 1780300800000,
@@ -69,7 +112,8 @@ Missing `archived`, `pinned`, `short`, and `checked` flags mean false. Links may
 | PATCH field | Behavior |
 | --- | --- |
 | body | Replace text, preserving current kind by default and rebuilding derived fields |
-| kind | Reclassify with an explicit type |
+| kind | Reclassify with an explicit type. A change of type without a destination uses the corresponding built-in category |
+| categoryId, subcategoryId | Move to a visible category or child as described under [Categories](#categories) |
 | pinned, archived | Boolean flags |
 | minutes | Task estimate, integer 1–1440 |
 | entry | Toggle this shopping entry ID on its parent |
