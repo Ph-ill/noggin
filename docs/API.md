@@ -89,7 +89,7 @@ There are at most 40 parents including the ten built-ins and 12 children per par
 
 For text, POST a JSON object like `{"body":"milk, eggs and bread"}`. For media, send multipart form data with one `file` up to 20 MiB and optional `body`. Supported inputs include JPEG, PNG, WebP, GIF, AVIF, HEIC, MP3, MP4/M4A, Ogg/Opus, WAV, WebM, AAC and FLAC. A body is required without media and is limited to 20,000 characters. Either format accepts optional `kind` to override classification.
 
-Explicit capture kinds are `link`, `video`, `shopping`, `recipe`, `contact`, `task`, `ai_snippet`, `note` and `heard`. An untyped text capture can also create an `artifact` for a request such as “make a morning routine with timers”. Use the artifact endpoint to choose a widget explicitly. An example task creation response follows.
+Explicit capture kinds are `link`, `video`, `shopping`, `recipe`, `contact`, `task`, `ai_snippet`, `note` and `heard`. With no explicit kind or category, `POST /items` can also create an `artifact` from text or an audio transcript for a request such as “make a morning routine with timers”. For audio, only the transcript is checked for intent. A match saves just the artifact and discards the recording. Use the artifact endpoint to choose a widget explicitly. An example task creation response follows.
 
 ```json
 {

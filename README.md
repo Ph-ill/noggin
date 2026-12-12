@@ -44,6 +44,8 @@ Open **Inbox → Artifacts → New artifact** or send `/make` (also `/artifact`)
 
 Tap **Describe it** or send “make a habit tracker for water, stretching and reading and pin it” in chat. With AI enabled, Noggin asks the configured provider for plain data and checks it against a fixed set of widgets. If the model is unavailable, over budget or returns invalid data twice, Noggin makes a simple checklist and lets you know.
 
+With transcription enabled (`AI_API_KEY` and `AI_TRANSCRIBE_MODEL`), send a voice note or audio file saying “make me a checklist for moving house and pin it”. Noggin saves just the artifact and pins its live Telegram message alongside Home. It doesn’t store a second note or the recording for these requests. Other recordings stay attached to ordinary captures, even when transcription is unavailable or fails. Media captions don’t trigger automatic artifact creation.
+
 Reply to the live Telegram message with “add book van”, “tick boxes”, “remove boxes”, “add a section Kitchen” or “rename to Big Move”. You can also say “add book van to the moving list”. Tap **Edit** in the app for the same instructions. Changes sync both ways and offer Undo. Pin several artifacts alongside Home. With HTTPS, **Open ↗** takes you straight to the artifact in the Mini App. The app counts down live during timed steps. Tap **↻** in chat to see how much time is left.
 
 ## Categories and subcategories

@@ -459,9 +459,10 @@ export function createService(env, options = {}) {
       if (kind !== undefined) z.enum(captureKinds).parse(kind);
       check(body);
       const target = destination(input);
+      const autoDetect = detect && !kind && !target;
       if (
         target?.kind === "artifact" ||
-        (detect && !buffer && !kind && !target && artifactIntent(body))
+        (autoDetect && !buffer && artifactIntent(body))
       ) {
         ensure(!buffer && detect, "Use the artifact creator.");
         return createArtifact({
@@ -478,7 +479,13 @@ export function createService(env, options = {}) {
         ensure(file, "Please choose a photo or voice recording.");
         if (file.audio) {
           const transcript = await ai.transcribe(buffer, file.mime, file.ext);
-          if (transcript) check(transcript);
+          if (transcript) {
+            check(transcript);
+            // Treat spoken requests as commands before storing any capture or audio.
+            const description = transcript.trim();
+            if (autoDetect && artifactIntent(description))
+              return createArtifact({ description });
+          }
           body = [body, transcript || "Voice note, not transcribed yet"]
             .filter(Boolean)
             .join("\n");

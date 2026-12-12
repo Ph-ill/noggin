@@ -358,5 +358,6 @@ export function artifactBot({
   return {
     open: (id, key) => show(id, key, { reopen: true, page: 0 }),
     handle,
+    flush,
   };
 }

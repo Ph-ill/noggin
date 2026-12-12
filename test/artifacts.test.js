@@ -197,10 +197,11 @@ async function harness(t, extra = {}) {
   const { service, env } = fixture;
   const s = service.scoped(1);
   const calls = [];
-  let missing;
+  let missing, download;
   const bot = createBot(service, env, async (method, args) => {
     const record = { method, ...args };
     calls.push(record);
+    if (method === "download") return download;
     if (method === "sendMessage") record.message_id = 100 + calls.length;
     if (method === "editMessageText" && args.message_id === missing)
       throw Error("Bad Request: message to edit not found");
@@ -217,6 +218,19 @@ async function harness(t, extra = {}) {
       },
     });
     return calls.at(-1);
+  }
+  async function media(type, bytes, caption) {
+    download = bytes;
+    const file = { file_id: "fixture", file_size: bytes.length };
+    await bot.handle({
+      message: {
+        from: { id: 1 },
+        chat: { type: "private", id: 1 },
+        message_id: 6,
+        caption,
+        [type]: type === "photo" ? [file] : file,
+      },
+    });
   }
   async function tap(mid, data, user = 1, chat = user) {
     const id = "tap" + calls.length;
@@ -261,6 +275,7 @@ async function harness(t, extra = {}) {
     calls,
     bot,
     send,
+    media,
     tap,
     live,
     card,
@@ -270,6 +285,130 @@ async function harness(t, extra = {}) {
     lose: (mid) => (missing = mid),
   };
 }
+
+const voiceEnv = { AI_API_KEY: "fixture", AI_TRANSCRIBE_MODEL: "test" };
+const spokenRequest = "make me a checklist for moving house and pin it";
+const wav = Buffer.alloc(400);
+wav.write("RIFF");
+wav.write("WAVEfmt ", 8);
+
+function mockVoice(t, transcript, output = widget("checklist")) {
+  const requests = [];
+  t.mock.method(globalThis, "fetch", async (url, { body }) => {
+    if (body instanceof FormData) {
+      requests.push(body.get("model"));
+      if (transcript === null) throw Error("transcription unavailable");
+      return Response.json({ text: transcript });
+    }
+    requests.push(JSON.parse(body).messages[1].content);
+    return Response.json({
+      usage: { total_tokens: 600 },
+      choices: [{ message: { content: JSON.stringify(output) } }],
+    });
+  });
+  return requests;
+}
+
+test("a spoken checklist request creates one private live artifact and pins it alongside Home", async (t) => {
+  const { send, media, calls, s, service, card, env } = await harness(
+    t,
+    voiceEnv,
+  );
+  const requests = mockVoice(t, spokenRequest);
+  await send("/home");
+  const home = s.bot("home").mid;
+  await media("voice", wav, "Weekend");
+  const items = await s.items();
+  assert.equal(items.length, 1);
+  const [item] = items;
+  assert.deepEqual(item.artifact, widget("checklist"));
+  assert.equal(item.pinned, true);
+  assert.deepEqual(requests, ["test", spokenRequest]);
+  assert.deepEqual(readdirSync(env.DATA_DIR + "/uploads"), []);
+  const live = card(item.id);
+  assert.equal(live.method, "sendMessage");
+  assert.match(live.text, /Boxes/);
+  assert.equal(String(live.chat_id), "1");
+  assert.notEqual(home, live.message_id);
+  assert.deepEqual(
+    calls
+      .filter(
+        (c) => c.method === "sendMessage" || c.method === "pinChatMessage",
+      )
+      .map((c) => [c.method, c.message_id]),
+    [
+      ["sendMessage", home],
+      ["pinChatMessage", home],
+      ["sendMessage", live.message_id],
+      ["pinChatMessage", live.message_id],
+    ],
+  );
+  assert.ok(
+    !calls.some((c) =>
+      ["unpinChatMessage", "deleteMessage"].includes(c.method),
+    ),
+  );
+  const other = service.scoped(2);
+  assert.deepEqual(await other.items(), []);
+  assert.throws(() => other.get(item.id), { status: 404 });
+  const db = new DatabaseSync(env.DATA_DIR + "/noggin.sqlite", {
+    readOnly: true,
+  });
+  t.after(() => db.close());
+  const usage = db.prepare("SELECT tokens,cost FROM usage").get();
+  assert.equal(usage.tokens, 600);
+  assert.ok(Math.abs(usage.cost - 0.0066) < 1e-9);
+});
+
+test("an audio file uses the local checklist when transcription exhausts the budget", async (t) => {
+  const { media, s, card } = await harness(t, {
+    ...voiceEnv,
+    AI_MONTHLY_BUDGET_USD: "0.006",
+  });
+  const requests = mockVoice(t, spokenRequest);
+  await media("audio", wav);
+  const [item] = await s.items();
+  assert.equal(item.artifact.type, "checklist");
+  assert.match(card(item.id).text, /simple checklist locally/);
+  assert.deepEqual(requests, ["test"]);
+});
+
+for (const [scenario, transcript] of [
+  ["ordinary transcript", "The keys are on the shelf"],
+  ["failed transcription", null],
+  ["no transcription configured", undefined],
+])
+  test("voice capture retains audio with " + scenario, async (t) => {
+    const { media, s, calls } = await harness(
+      t,
+      transcript === undefined ? {} : voiceEnv,
+    );
+    const requests = mockVoice(t, transcript, { kind: "note" });
+    await media("voice", wav, spokenRequest);
+    const items = await s.items();
+    assert.equal(items.length, 1);
+    const [item] = items;
+    assert.notEqual(item.kind, "artifact");
+    assert.equal(
+      item.body,
+      spokenRequest + "\n" + (transcript || "Voice note, not transcribed yet"),
+    );
+    assert.deepEqual(s.attachment(item.id).buffer, wav);
+    assert.ok(!calls.some((c) => c.method === "pinChatMessage"));
+    assert.deepEqual(
+      requests,
+      transcript === undefined ? [] : ["test", item.body],
+    );
+  });
+
+test("a photo caption cannot create an artifact", async (t) => {
+  const { media, s } = await harness(t);
+  await media("photo", Buffer.from("GIF89a" + "0".repeat(32)), spokenRequest);
+  const [item] = await s.items();
+  assert.equal(item.body, spokenRequest);
+  assert.equal(item.file.audio, false);
+  assert.notEqual(item.kind, "artifact");
+});
 
 test("/make and /artifact work without AI, including prompts, edits by reply and by title", async (t) => {
   const { send, s, tap, live, press } = await harness(t);

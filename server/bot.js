@@ -599,6 +599,7 @@ export function createBot(service, env, call) {
         }))
       )
         return;
+      const detect = !m.forward_origin && !prompt && !cb && !cmd;
       if (
         await artifacts.handle({
           id,
@@ -611,7 +612,7 @@ export function createBot(service, env, call) {
           raw,
           ask,
           say,
-          detect: !media && !m.forward_origin && !prompt && !cb && !cmd,
+          detect: !media && detect,
         })
       )
         return;
@@ -891,8 +892,11 @@ export function createBot(service, env, call) {
       const r = await s.capture(
         { body: raw, kind: prompt?.kind },
         buffer,
-        false,
+        !!media && detect,
       );
+      // Creation already queued the live card. Opening it again would resend it.
+      if (r.item.kind === "artifact")
+        return await artifacts.flush(id, r.item.id);
       s.bot("original" + m.message_id, r.item.id);
       return await detail(
         r.item,
