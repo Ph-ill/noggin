@@ -290,7 +290,12 @@ export function provider(env, db, events) {
     async transcribe(buffer, mime, ext) {
       if (!key || !env.AI_TRANSCRIBE_MODEL || !available()) return;
       const form = new FormData();
-      form.append("file", new Blob([buffer], { type: mime }), "voice." + ext);
+      const uploadExt = ext === "opus" || ext === "oga" ? "ogg" : ext;
+      form.append(
+        "file",
+        new Blob([buffer], { type: mime }),
+        "voice." + uploadExt,
+      );
       form.append("model", env.AI_TRANSCRIBE_MODEL);
       let response;
       try {

@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { once } from "node:events";
+import { DatabaseSync } from "node:sqlite";
+import { provider } from "../server/providers.js";
 import { createService } from "../server/service.js";
 import { createApp } from "../server/http.js";
 import { createBot } from "../server/bot.js";
@@ -197,6 +199,24 @@ test("bot onboarding, credentials, note replacement and live lists", async (t) =
   assert.match(r.text, /2 left/);
   await run(3, "", "block:1");
   assert.equal(service.user(1).status, "approved");
+});
+test("transcription uploads opus and oga files as voice.ogg", async (t) => {
+  const db = new DatabaseSync(":memory:");
+  t.after(() => db.close());
+  const ai = provider(
+    { AI_API_KEY: "fixture", AI_TRANSCRIBE_MODEL: "test" },
+    db,
+  );
+  const fetch = t.mock.method(globalThis, "fetch", async () =>
+    Response.json({ text: "Hello" }),
+  );
+  for (const ext of ["opus", "oga"]) {
+    await ai.transcribe(Buffer.from("audio"), "audio/ogg; codecs=opus", ext);
+  }
+  assert.deepEqual(
+    fetch.mock.calls.map((call) => call.arguments[1].body.get("file").name),
+    ["voice.ogg", "voice.ogg"],
+  );
 });
 test("chat requests use the completion limit and only send configured reasoning effort", async (t) => {
   const fetch = t.mock.method(globalThis, "fetch", async () =>
