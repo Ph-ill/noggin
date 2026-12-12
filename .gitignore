@@ -1,0 +1,9 @@
+node_modules/
+.pw-browsers/
+.npm-cache/
+.env
+.env.*
+!.env.example
+data/
+web-static/
+*.sqlite*
