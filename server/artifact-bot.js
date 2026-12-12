@@ -45,6 +45,12 @@ export function artifactCard(x, live = {}, appUrl = "") {
   const rows = [];
   let heading =
     "🧩 " + artifactTypes[a.type] + "\n<b>" + escape(x.title) + "</b>";
+  if (x.archived)
+    return [
+      heading + "\n📦 Archived",
+      [[button("Restore", "restore")]],
+      { parse_mode: "HTML" },
+    ];
   if (live.fallback)
     heading +=
       "\nI made a simple checklist locally. You can add to it anytime.";
@@ -170,7 +176,7 @@ export function artifactBot({
 }) {
   const jobs = new Map();
   const stateKey = (key) => "artifact:" + key;
-  async function render(id, key, { reopen, ...view }) {
+  async function render(id, key, { reopen, liveOnly, ...view }) {
     const s = service.scoped(id);
     const live = { ...s.bot(stateKey(key)), confirm: false, ...view };
     let item;
@@ -179,7 +185,7 @@ export function artifactBot({
     } catch (e) {
       if (e.status !== 404) throw e;
     }
-    if (!item && !live.mid) return;
+    if ((!item || liveOnly) && !live.mid) return;
     const card = item
       ? artifactCard(item, live, appUrl)
       : [
@@ -208,6 +214,7 @@ export function artifactBot({
           )
         )
           throw err;
+        if (liveOnly) return;
         if (live.pinned) await unpin(live.mid).catch(() => {});
         live.mid = null;
         live.pinned = false;
@@ -250,9 +257,9 @@ export function artifactBot({
     return job;
   }
   const flush = (id, key) => jobs.get(id + ":" + key);
-  service.events.on("artifact", (id, key, token, fallback) => {
+  service.events.on("artifact", (id, key, view) => {
     if (!id.startsWith("dev-"))
-      show(id, key, { token, expires: Date.now() + 600000, fallback });
+      show(id, key, { ...view, expires: Date.now() + 600000 });
   });
 
   async function handle({
@@ -300,7 +307,8 @@ export function artifactBot({
       } else {
         const x = s.get(key);
         ensure(x.kind === "artifact" && x.revision === revision, stale);
-        if (op === "edit")
+        if (op === "restore") await s.patch(key, { archived: false });
+        else if (op === "edit")
           await ask(
             "Reply here or to the artifact. Try “add book van”, “rename to Big Move” or “tick boxes”.",
             { artifact: key },

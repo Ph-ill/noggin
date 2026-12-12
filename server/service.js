@@ -16,6 +16,8 @@ import { randomBytes, createHmac, createHash } from "node:crypto";
 import { fileTypeFromBuffer } from "file-type";
 import { z } from "zod";
 import { canMove, defaults as defaultCategories } from "../shared/inbox.js";
+import { archiveAges, archivedItems } from "../shared/archive.js";
+import { eligible, recordActivity, restoreSchema } from "./archive.js";
 import { categoryActions, findCategory, validLocation } from "./categories.js";
 import {
   artifactIntent,
@@ -50,6 +52,7 @@ const time = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/);
 const settingsSchema = z
   .object({
     theme: z.enum(["system", "light", "dark"]),
+    autoArchive: z.literal(archiveAges),
     nudges: z.literal([0, 1, 3, 5]),
     quietStart: time,
     quietEnd: time,
@@ -74,6 +77,7 @@ const assignment = z.object({
 const readItem = ({ doc }) => {
   const item = JSON.parse(doc);
   item.categoryId ??= item.kind;
+  if (item.archived) item.archivedBy ??= "manual";
   return item;
 };
 const patchSchema = z
@@ -101,6 +105,7 @@ const patchSchema = z
   .partial()
   .strict();
 export function createService(env, options = {}) {
+  const clock = options.now ?? (() => Date.now());
   const dir = env.DATA_DIR || "data",
     uploads = join(dir, "uploads");
   mkdirSync(uploads, { recursive: true, mode: 0o700 });
@@ -118,7 +123,10 @@ export function createService(env, options = {}) {
   try {
     db.exec(`CREATE TABLE IF NOT EXISTS category_config(
       user_id TEXT PRIMARY KEY, tree TEXT NOT NULL
-    ); COMMIT`);
+    );
+    UPDATE users SET settings=json_insert(settings, '$.autoArchive', 'never')
+      WHERE json_type(settings, '$.autoArchive') IS NULL;
+    COMMIT`);
   } catch (error) {
     if (db.isTransaction) db.exec("ROLLBACK");
     db.close();
@@ -137,6 +145,7 @@ export function createService(env, options = {}) {
     quietEnd: "08:00",
     timezone: env.TZ || "UTC",
     nudges: 0,
+    autoArchive: "never",
   };
   const secret = env.SESSION_SECRET || randomBytes(32);
   const hash = (t) => createHmac("sha256", secret).update(t).digest("hex");
@@ -157,7 +166,7 @@ export function createService(env, options = {}) {
       id,
       sensitive(name) ? "Friend" : name.slice(0, 80),
       admins.includes(id) || dev ? "approved" : "pending",
-      "{}",
+      JSON.stringify({ autoArchive: defaults.autoArchive }),
     );
     return user(id);
   }
@@ -292,19 +301,22 @@ export function createService(env, options = {}) {
       return target;
     }
     // Synchronous unit of work. Only changed documents go in the short-lived undo record.
-    function change(fn, undoId, fallback) {
+    function change(
+      fn,
+      { undoId, fallback, settings, batchId, restoring } = {},
+    ) {
       me();
       const before = new Map(rows().map((x) => [x.id, x]));
       const map = structuredClone(before);
       const tree = categories();
       const previousTree = JSON.stringify(tree);
-      const item = fn(map, tree);
+      const now = clock();
+      const item = fn(map, tree, now);
       const nextTree = JSON.stringify(tree);
-      const now = Date.now();
       const tasks = [...map.values()].filter(
         (t) => t.kind === "task" && !t.archived && t.state !== "done",
       );
-      if (!tasks.some((t) => t.state === "now")) {
+      if (!batchId && !tasks.some((t) => t.state === "now")) {
         const t = tasks
           .filter((t) => t.state === "next")
           .sort((a, b) => (a.queued || a.created) - (b.queued || b.created))[0];
@@ -313,6 +325,11 @@ export function createService(env, options = {}) {
       const changes = [];
       db.exec("BEGIN IMMEDIATE");
       try {
+        if (settings)
+          statement("UPDATE users SET settings=? WHERE id=?").run(
+            JSON.stringify(settings),
+            id,
+          );
         if (previousTree !== nextTree) {
           statement("INSERT OR REPLACE INTO category_config VALUES(?,?)").run(
             id,
@@ -324,18 +341,30 @@ export function createService(env, options = {}) {
           const prev = before.get(key),
             next = map.get(key);
           if (JSON.stringify(prev) === JSON.stringify(next)) continue;
-          if (next && !undoId) next.revision = uid();
+          if (next) {
+            if (!undoId) next.revision = uid();
+            recordActivity(next, prev, now, batchId, undoId);
+          }
           changes.push({ key, prev, after: next?.revision });
-          write(key, next);
+          // Bulk archive transitions never change the searchable content.
+          if (batchId || restoring)
+            statement("UPDATE items SET doc=? WHERE user_id=? AND id=?").run(
+              JSON.stringify(next),
+              id,
+              key,
+            );
+          else write(key, next);
         }
-        const undo = uid(),
-          expires = now + undoWindow;
+        // Automatic batches are reversible by ID while archived, without copying
+        // every item into the short-lived undo log.
+        const undo = !batchId && !undoId && changes.length ? uid() : undefined,
+          expires = Date.now() + undoWindow;
         if (undoId)
           statement("DELETE FROM undos WHERE user_id=? AND id=?").run(
             id,
             undoId,
           );
-        else if (changes.length)
+        else if (undo)
           statement("INSERT INTO undos VALUES(?,?,?,?)").run(
             id,
             undo,
@@ -352,18 +381,18 @@ export function createService(env, options = {}) {
           )
         )
           scheduleCleanup(expires);
-        events.emit("change", id);
+        if (changes.length) events.emit("change", id);
+        else if (settings) events.emit("change", id, "settings");
         for (const { key, prev } of changes) {
-          if ((map.get(key) || prev)?.kind === "artifact")
-            events.emit(
-              "artifact",
-              id,
-              key,
-              undoId ? undefined : undo,
+          const next = map.get(key);
+          if ((next || prev)?.kind === "artifact")
+            events.emit("artifact", id, key, {
+              token: restoring && changes.length > 1 ? undefined : undo,
               fallback,
-            );
+              liveOnly: prev && next && !!prev.archived !== !!next.archived,
+            });
         }
-        return { item, undo: !undoId && changes.length ? undo : undefined };
+        return { item, undo };
       } catch (error) {
         if (db.isTransaction) db.exec("ROLLBACK");
         throw error;
@@ -373,7 +402,7 @@ export function createService(env, options = {}) {
       list.map((text) => ({ text, id: uid(), checked: false }));
     const make = (body, fields, file) => ({
       id: uid(),
-      created: Date.now(),
+      created: clock(),
       body,
       categoryId: fields.kind,
       ...fields,
@@ -416,8 +445,7 @@ export function createService(env, options = {}) {
             map.set(item.id, item);
             return item;
           },
-          undefined,
-          fallback,
+          { fallback },
         ),
         fallback,
       };
@@ -570,6 +598,9 @@ export function createService(env, options = {}) {
             created: x.created,
             pinned: x.pinned,
             archived: x.archived,
+            archivedAt: x.archivedAt,
+            archivedBy: x.archivedBy,
+            archiveBatch: x.archiveBatch,
             ...(kind === old.kind && {
               categoryId: old.categoryId,
               subcategoryId: old.subcategoryId,
@@ -654,6 +685,39 @@ export function createService(env, options = {}) {
         .filter((x) => !x.archived && x.kind === "task")
         .reverse();
     }
+    function bot(key, data) {
+      me();
+      if (data !== undefined)
+        statement("INSERT OR REPLACE INTO bot_state VALUES(?,?,?)").run(
+          id,
+          key,
+          JSON.stringify(data),
+        );
+      return JSON.parse(
+        statement("SELECT data FROM bot_state WHERE user_id=? AND key=?").get(
+          id,
+          key,
+        )?.data || "null",
+      );
+    }
+    function sweep(settings) {
+      const age = (settings ?? me().settings).autoArchive;
+      if (age === "never" || !archiveAges.includes(age)) return { count: 0 };
+      const batchId = uid();
+      let count = 0;
+      const pinned = (key) => bot("artifact:" + key)?.pinned;
+      change(
+        (map, tree, now) => {
+          for (const item of map.values()) {
+            if (!eligible(item, age, now, pinned)) continue;
+            item.archived = true;
+            count++;
+          }
+        },
+        { batchId, settings },
+      );
+      return count ? { count, batchId } : { count };
+    }
     return {
       ...categoryActions({ categories, change, uid, ensure, found, check }),
       me,
@@ -663,29 +727,47 @@ export function createService(env, options = {}) {
       mutateArtifact,
       patch,
       list,
+      bot,
+      sweep: () => sweep(),
       settings(input) {
-        const settings = { ...me().settings, ...settingsSchema.parse(input) };
+        const previous = me().settings;
+        const settings = { ...previous, ...settingsSchema.parse(input) };
+        ensure(archiveAges.includes(settings.autoArchive));
+        if (
+          settings.autoArchive !== previous.autoArchive &&
+          settings.autoArchive !== "never"
+        ) {
+          const result = sweep(settings);
+          return { ...me(), sweep: result };
+        }
         statement("UPDATE users SET settings=? WHERE id=?").run(
           JSON.stringify(settings),
           id,
         );
-        events.emit("change", id);
+        events.emit("change", id, "settings");
         return me();
       },
-      bot(key, data) {
+      archive() {
         me();
-        if (data !== undefined)
-          statement("INSERT OR REPLACE INTO bot_state VALUES(?,?,?)").run(
-            id,
-            key,
-            JSON.stringify(data),
-          );
-        return JSON.parse(
-          statement("SELECT data FROM bot_state WHERE user_id=? AND key=?").get(
-            id,
-            key,
-          )?.data || "null",
+        return archivedItems(rows());
+      },
+      restoreArchive(input) {
+        const { scope, batchId } = restoreSchema.parse(input);
+        let count = 0;
+        const { undo } = change(
+          (map) => {
+            for (const x of map.values()) {
+              if (!x.archived || (scope !== "all" && x.archivedBy !== "auto"))
+                continue;
+              if (scope === "batch" && x.archiveBatch !== batchId) continue;
+              x.archived = false;
+              count++;
+            }
+            if (scope === "batch") found(count);
+          },
+          { restoring: true },
         );
+        return { count, undo };
       },
       async items(query = "", kind, filter = {}) {
         const { categoryId, subcategoryId } = assignment.parse(filter);
@@ -702,6 +784,8 @@ export function createService(env, options = {}) {
         const { timezone } = me().settings;
         ensure(query.length <= 500);
         check(query);
+        const includeArchived =
+          !!query.trim() || filter.includeArchived === "true";
         const parsed = query ? await ai.search(query) : {};
         me();
         const words = parsed.q?.match(/[\p{L}\p{N}]+/gu)?.slice(0, 25);
@@ -714,6 +798,7 @@ export function createService(env, options = {}) {
           : rows().sort((a, b) => b.created - a.created);
         return results.filter(
           (x) =>
+            (!x.archived || includeArchived) &&
             (!categoryId || x.categoryId === categoryId) &&
             (!subcategoryId || x.subcategoryId === subcategoryId) &&
             (!kind || x.kind === kind) &&
@@ -762,38 +847,41 @@ export function createService(env, options = {}) {
         return patch(selected.id, { action: "now" });
       },
       undo(token) {
-        return change((map, tree) => {
-          const data = found(
-            statement(
-              "SELECT changes FROM undos WHERE user_id=? AND id=? AND expires>?",
-            ).get(id, token, Date.now()),
-          );
-          for (const { key, prev, after, tree: prior } of JSON.parse(
-            data.changes,
-          )) {
-            if (prior) {
+        return change(
+          (map, tree) => {
+            const data = found(
+              statement(
+                "SELECT changes FROM undos WHERE user_id=? AND id=? AND expires>?",
+              ).get(id, token, Date.now()),
+            );
+            for (const { key, prev, after, tree: prior } of JSON.parse(
+              data.changes,
+            )) {
+              if (prior) {
+                ensure(
+                  treeHash(JSON.stringify(tree)) === after,
+                  "Categories changed. Undo the newer edit first.",
+                  409,
+                );
+                tree.splice(0, tree.length, ...JSON.parse(prior));
+                continue;
+              }
               ensure(
-                treeHash(JSON.stringify(tree)) === after,
-                "Categories changed. Undo the newer edit first.",
+                map.get(key)?.revision === after,
+                "A newer edit is here. Undo that one first.",
                 409,
               );
-              tree.splice(0, tree.length, ...JSON.parse(prior));
-              continue;
+              if (prev) map.set(key, prev);
+              else map.delete(key);
             }
             ensure(
-              map.get(key)?.revision === after,
-              "A newer edit is here. Undo that one first.",
+              [...map.values()].every((x) => validLocation(tree, x)),
+              "That category changed. Undo the newer change first.",
               409,
             );
-            if (prev) map.set(key, prev);
-            else map.delete(key);
-          }
-          ensure(
-            [...map.values()].every((x) => validLocation(tree, x)),
-            "That category changed. Undo the newer change first.",
-            409,
-          );
-        }, token);
+          },
+          { undoId: token },
+        );
       },
     };
   }
@@ -888,7 +976,29 @@ export function createService(env, options = {}) {
     if (removed)
       console.info(`Media cleanup: removed ${removed} orphan file(s)`);
   }
+  function recipients() {
+    return statement("SELECT id FROM users WHERE status='approved'")
+      .all()
+      .map((r) => r.id);
+  }
+  let nextSweep = 0;
+  // Run from the existing maintenance tick even when Telegram is disabled.
+  function maintain() {
+    cleanup();
+    if (clock() < nextSweep) return;
+    nextSweep = clock() + (options.sweepInterval ?? 30 * 60000);
+    for (const id of recipients()) {
+      try {
+        scoped(id).sweep();
+      } catch {
+        console.warn(
+          "Couldn’t auto-archive for one account. Will retry next sweep.",
+        );
+      }
+    }
+  }
   return {
+    maintain,
     events,
     register,
     admins,
@@ -903,11 +1013,7 @@ export function createService(env, options = {}) {
       ensure(approved(admin).admin, "Admins only.", 403);
       return statement("SELECT id,name,status FROM users").all();
     },
-    recipients() {
-      return statement("SELECT id FROM users WHERE status='approved'")
-        .all()
-        .map((r) => r.id);
-    },
+    recipients,
     logout(token) {
       statement("DELETE FROM tokens WHERE hash=?").run(hash(token));
     },

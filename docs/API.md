@@ -22,7 +22,7 @@ Every other API call requires an approved user and one of these credentials. The
 | Method and route                                    | Request and result                                                                                                                                                          |
 | --------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | GET /me                                             | Current user with id, name, status, admin and settings                                                                                                                      |
-| PATCH /me                                           | Partial settings object. Returns the updated user                                                                                                                           |
+| PATCH /me                                           | Partial settings object. Returns the updated user and an optional `sweep` for a new auto-archive age                                                                        |
 | DELETE /session                                     | Revokes the current session and clears the cookie. Returns `{"ok":true}`                                                                                                    |
 | GET /events                                         | SSE stream. Each `data: changed` means refetch items, categories and settings. Heartbeats are comments. Reconnect after interruptions                                       |
 | GET /categories                                     | Ordered array of the current user’s categories with nested subcategories, including hidden entries                                                                          |
@@ -30,9 +30,11 @@ Every other API call requires an approved user and one of these credentials. The
 | POST /categories                                    | Create a category or subcategory. Returns HTTP 201 with `{category, undo}`                                                                                                  |
 | PATCH /categories/:id                               | Update, reorder, hide or restore. Returns `{category, undo?}`                                                                                                               |
 | DELETE /categories/:id                              | Delete a custom branch and reassign its items. Returns `{undo}`                                                                                                             |
-| GET /items                                          | Array of all items, newest first, including archived items                                                                                                                  |
+| GET /items                                          | Active items, newest first. Add `?includeArchived=true` for the full collection. Nonblank searches include archived matches                                                 |
 | GET /items?kind=recipe&q=pasta                      | Optional exact kind filter and/or plain-language query up to 500 characters. Full-text matches ordered by FTS5 rank. Time filters use the account timezone and Monday weeks |
 | GET /items?categoryId=recipe&subcategoryId=child-id | Optional exact location filters, combinable with `kind` and `q`. A parent filter alone includes all its children                                                            |
+| GET /archive                                        | Archived items, most recently archived first                                                                                                                                |
+| POST /archive/restore                               | Restore a batch, automatic archives or everything. Returns `{count, undo?}`                                                                                                 |
 | POST /items                                         | Create a capture, returning HTTP 201 with item and undo                                                                                                                     |
 | POST /artifacts                                     | Create an artifact from a description, a manual draft or a complete widget. Returns HTTP 201 with item, undo and fallback                                                   |
 | POST /items/:id/actions                             | Apply an artifact action, instruction or ordered edit batch. Returns item and optional undo                                                                                 |
@@ -124,10 +126,15 @@ Missing `archived`, `pinned`, `short`, and `checked` flags mean false. Links may
 
 `stuck` produces 3–5 tiny steps and starts a five-minute interval when `short` is true. Otherwise the timer uses `minutes`. Count down from `started` without marking the task failed. `resume` restarts the estimate. `skip` rotates the task. `ingredients` creates and returns a shopping capture. An empty mutation can omit the undo token. Clear requests return an undo token when anything changes.
 
-Settings accept `theme` (system, light or dark), `nudges` (0, 1, 3 or 5), `quietStart` and `quietEnd` (24-hour HH:MM), and `timezone` (IANA name). For example, PATCH /me with
+## Settings and Archive
+
+`GET /me` includes `settings.autoArchive`. Send a partial settings object to `PATCH /me`. The allowed `autoArchive` values are the string `"never"` (default) and the numbers `1`, `3`, `7`, `14` and `28`. Numeric strings and other values return 400. Changing to a new numeric age runs a sweep in the same transaction and adds `sweep` to the returned user, for example `"sweep":{"count":2,"batchId":"exampleBatch"}`. Show the count even when zero. A zero count has no batch ID. Switching to `"never"` leaves existing archives alone.
+
+Settings also accept `theme` (system, light or dark), `nudges` (0, 1, 3 or 5), `quietStart` and `quietEnd` (24-hour HH:MM), and `timezone` (IANA name). For example, PATCH /me with
 
 ```json
 {
+  "autoArchive": 7,
   "theme": "dark",
   "nudges": 1,
   "quietStart": "21:00",
@@ -135,6 +142,16 @@ Settings accept `theme` (system, light or dark), `nudges` (0, 1, 3 or 5), `quiet
   "timezone": "America/Chicago"
 }
 ```
+
+The server checks approved accounts at startup and every 30 minutes. An item must be older than the selected number of 24-hour periods since `updatedAt`, falling back to `created`. Pins (including live Telegram artifact pins), tasks outside `done`, unchecked shopping, unfinished checklists and packing lists, and running routines are excluded. Sweeps and restores send one SSE change per affected owner. Refetch active items, Archive and any open search.
+
+Archived items have `archived:true`, `archivedBy` (`"auto"` or `"manual"`) and `archivedAt` in Unix milliseconds. Automatic archives also carry the sweep’s `archiveBatch`. Clear ticked counts as manual. Legacy archives have no known archive date and appear after dated archives. Ties use newest capture first. Nonblank `q` includes archived matches even with kind or location filters. Use the archive flag to label these results.
+
+- **Single item** — `PATCH /items/:id` with `{"archived":true}` to archive manually or `{"archived":false}` to restore.
+- **Undo a sweep** — `POST /archive/restore` with `{"scope":"batch","batchId":"exampleBatch"}`. This restores only items still archived by that sweep, preserving later edits. IDs remain usable while items belong to the batch, independently of the ten-minute Undo log. Empty, missing-owner and foreign batches return 404.
+- **Bulk restore** — confirm before sending `{"scope":"all"}` to the same endpoint for everything in Archive, including manual archives and cleared captures. Use `{"scope":"auto"}` for automatic archives across all batches. No matches returns `{"count":0}`. The owner always comes from the session.
+
+Restoring clears archive metadata, keeps the item's kind, location and progress, and refreshes `updatedAt` so a full interval must pass before another sweep can move it. Existing `/undo/:id` tokens can reverse a restore within ten minutes.
 
 ## Artifacts
 

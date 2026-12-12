@@ -164,6 +164,10 @@ export function createApp(service, env) {
   api.delete("/categories/:id", (req, res) =>
     res.json(req.scope.deleteCategory(req.params.id)),
   );
+  api.get("/archive", (req, res) => res.json(req.scope.archive()));
+  api.post("/archive/restore", (req, res) =>
+    res.json(req.scope.restoreArchive(req.body)),
+  );
   api.get("/items", async (req, res) => {
     const { q = "", kind } = req.query;
     ensure(typeof q === "string");

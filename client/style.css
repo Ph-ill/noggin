@@ -1389,3 +1389,91 @@ dialog .capturetitle {
     margin-top: calc(51% - 24px);
   }
 }
+
+.auto-archive label,
+.archive-notice {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 56px;
+}
+.auto-archive label svg {
+  color: var(--muted);
+}
+.auto-archive p {
+  border: none;
+  font-size: 14px;
+  line-height: 1.45;
+  padding-bottom: 14px;
+}
+.auto-archive > button,
+.archive-notice button,
+.restore,
+.archive-chip {
+  color: var(--primary);
+}
+.archive-notice {
+  justify-content: space-between;
+  font-size: 15px;
+}
+.archived-row {
+  padding: 12px 14px;
+  gap: 8px;
+}
+.archived-row small {
+  white-space: normal;
+}
+.archived-detail {
+  flex: 1;
+  gap: 12px;
+  text-align: left;
+}
+.archived-row strong {
+  white-space: normal;
+  line-height: 1.3;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+}
+.restore {
+  font-size: 14px;
+}
+.archive .title {
+  margin-bottom: 0;
+}
+.archive .sectionhead {
+  margin: 0 2px 6px;
+}
+.archive .stack {
+  gap: 10px;
+}
+.restore-confirm p,
+.restore-confirm .soft {
+  margin-top: 12px;
+}
+.auto-archive .count {
+  width: auto;
+  min-width: 26px;
+  padding-inline: 6px;
+  border-radius: 16px;
+}
+.fill .archive-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 12px;
+  background: var(--lav);
+}
+.settings > h3 {
+  margin-top: 18px;
+  margin-bottom: 8px;
+}
+.settings .manage-link {
+  margin-top: 16px;
+}
+.settings .segment {
+  margin-bottom: 0;
+}
+.settings header {
+  margin-bottom: 6px;
+}
