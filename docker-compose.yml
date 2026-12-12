@@ -1,0 +1,14 @@
+services:
+  noggin:
+    build: .
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      DATA_DIR: /data
+      PORT: ${PORT:-8080}
+    ports:
+      - "${BIND_ADDR:-127.0.0.1}:${HOST_PORT:-8097}:${PORT:-8080}"
+    volumes:
+      - noggin-data:/data
+volumes:
+  noggin-data:
