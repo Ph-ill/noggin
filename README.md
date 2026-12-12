@@ -1,5 +1,7 @@
 # Noggin
 
+Noggin was built with OpenAI Codex (model gpt-6.3-astra), which wrote the application code, design and tests. It is released under the [MIT License](LICENSE).
+
 Noggin gives a small circle of friends a private inbox and a single task to focus on. Capture from the installable web app or message [@N0gginbot](https://t.me/N0gginbot). The username uses a zero. Its display name is **Noggin**.
 
 <p>
@@ -56,6 +58,9 @@ Telegram Web embeds the HTTPS app shell from `https://web.telegram.org`. Preserv
 
 ## Configuration
 
+See [`.env.example`](.env.example) for a ready-to-copy template.
+
+
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | PUBLIC_BASE_URL | http://localhost:8080 | Mini App launch URL (HTTPS), magic links, cookie security and browser origin checks |
@@ -104,3 +109,7 @@ Run `npm run screenshots -- --home` to check Inbox ordering and category filteri
 Run `npm run screenshots -- --miniapp` to exercise the vendored SDK with a simulated Telegram bridge and signed demo launches. It checks auto-login, navigation, haptics, theme changes and viewport handling, then saves [light](screenshots-review/miniapp-light.png) and [dark](screenshots-review/miniapp-dark.png) previews at 390 × 844.
 
 Nunito and Fraunces are bundled locally via Fontsource. The character and scenery are SVG components. Regenerate PWA icons after artwork changes with `npx tsx scripts/icons.jsx`.
+
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for the branch and pull-request workflow.
