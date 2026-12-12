@@ -40,7 +40,7 @@ export function Scene({mode='book'}){
  <g fill="var(--cloud)">
  <path d="M-12 121Q-7 108 17 107C17 84 56 77 66 107Q88 101 96 118Q121 119 120 127H-12Z"/>
  <path d="M271 132Q277 116 297 119C301 97 336 96 341 118Q364 116 369 131Z"/>
- <path d="M75 68Q79 61 88 61Q96 42 111 61Q124 60 127 68Z"/>
+ <path transform="translate(12 10) scale(.84 1)" d="M75 68Q79 61 88 61Q96 42 111 61Q124 60 127 68Z"/>
  </g>
  <path d="M0 169Q65 125 148 164Q200 190 268 154Q328 121 390 149V280H0Z" fill="var(--far)"/>
  <path d="M0 140Q72 133 194 201Q243 202 318 168Q371 145 390 150V280H0" fill="var(--near)"/>
@@ -51,9 +51,10 @@ export function Scene({mode='book'}){
  <path d="M0 239Q36 186 18 162Q4 165 17 207Q28 166 46 176Q54 192 25 215Q57 191 60 204Q64 215 30 226ZM74 226Q59 198 71 200Q80 200 79 216Q85 196 92 201Q95 207 74 226"/>
  </g>)}</g>
  {[[17,191,.85],[39,214,1.15],[63,186,.72],[96,204,.55],[361,190,1.1],[336,214,.9],[310,181,.65],[284,206,.72],[29,163,.6],[373,214,.6]].map(([x,y,s],i)=><Flower key={i} {...{x,y,s}} fill={i%3?'#fff9e7':'#ffd269'}/>)}
- <path d="M115 96q5-3 10 3q1-7 7-7M93 85q4-2 7 2q1-5 6-5" stroke="var(--bird)" strokeWidth="2" strokeLinecap="round" fill="none"/>
+ <path d="M115 103q5-3 10 3q1-7 7-7M93 85q4-2 7 2q1-5 6-5" stroke="var(--bird)" strokeWidth="2" strokeLinecap="round" fill="none"/>
+ <g opacity=".65" fill="var(--leaf)">{[[60,239],[111,225],[78,172],[275,230],[309,212],[350,161],[224,233],[42,162],[295,178]].map(([x,y])=><path key={x} transform={'translate('+x+' '+y+')'} d="M0 0q-5-9-7-8Q-9-5 0 0Q1-8 5-7Q6-4 0 0"/>)}</g>
  <ellipse cx="195" cy="219" rx="76" ry="9" fill="#231e57" opacity=".16"/>
- <g transform="translate(122 78) scale(.92)"><Buddy mode={mode}/></g>
+ <g className="reader" transform="translate(122 78) scale(.92)"><Buddy mode={mode}/></g>
  <g fill="var(--shine)" color="var(--shine)"><Spark x={114} y={146}/><Spark x={96} y={157} s={.55}/><Spark x={268} y={104}/><Spark x={254} y={85} s={.55}/></g>
  </svg>
 }

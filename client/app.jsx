@@ -1,6 +1,6 @@
 import React,{useState as state,useEffect as effect,useRef as ref,useContext,createContext} from 'react'
 import {createRoot} from 'react-dom/client'
-import {Sun,Inbox,Plus,ListChecks,Search,Settings,ArrowLeft,ChevronRight,Layers,Check,SkipForward,LifeBuoy,Clock3,Link2,Play,ShoppingBasket,CookingPot,ContactRound,SquareCheckBig,Sparkles,StickyNote,MessagesSquare,Pin,Archive,Copy,Trash2,X,Mic,ImagePlus,ArrowUp,AudioLines,Image,Send,ArrowUpRight,Phone,Mail,ChevronDown,Undo2,LogOut,Monitor,Moon,Bell,Globe,CheckCheck,PenLine,RotateCcw,Shuffle,Ellipsis,LoaderCircle} from 'lucide-react'
+import {Sun,Inbox,Plus,ListChecks,Search,Settings,ArrowLeft,ChevronRight,Layers,Check,SkipForward,LifeBuoy,Clock3,Link2,Play,ShoppingBasket,CookingPot,ContactRound,SquareCheckBig,Sparkles,StickyNote,MessagesSquare,Pin,Archive,Copy,Trash2,X,Mic,ImagePlus,ArrowUp,AudioLines,Image,Send,ArrowUpRight,Phone,Mail,ChevronDown,Undo2,LogOut,Monitor,Moon,Bell,Globe,CheckCheck,PenLine,Shuffle,LoaderCircle} from 'lucide-react'
 import {Buddy,Scene,Mini} from './art'
 import './style.css'
 const Ctx=createContext(null)
@@ -50,7 +50,8 @@ function App(){
  }catch(e){if(n===generation.current){setUser(null);setItems([]);open(null)}}
  }
  effect(()=>{
- refresh()
+ if(params.has('dev'))api('dev/login','POST',{name:'Demo'}).then(refresh,refresh)
+ else refresh()
  function change(){setPath(route());window.scrollTo(0,0);open(null)}
  window.addEventListener('hashchange',change)
  if('serviceWorker' in navigator){
@@ -67,6 +68,7 @@ function App(){
  if(!user)return
  const stream=new EventSource('/api/v1/events')
  stream.onmessage=refresh
+ stream.onerror=()=>{if(stream.readyState===EventSource.CLOSED)refresh()}
  window.addEventListener('focus',refresh)
  return()=>{stream.close();window.removeEventListener('focus',refresh)}
  },[user?.id])
@@ -83,7 +85,7 @@ function App(){
  }
  const patch=(x,data,message)=>run('items/'+x.id,'PATCH',data,message,data.action==='done'||data.action==='toggle'&&x.state!=='done')
  const [page,id]=path.split('/')
- const value={user,items,open,notify,run,patch,path,share,shared,close:()=>{open(null);shared(null)}}
+ const value={user,items,refresh,open,notify,run,patch,path,share,shared,close:()=>{open(null);shared(null)}}
  if(user===undefined)return <div className="loading"><Mini/></div>
  if(!user||welcome)return <Login welcome={user&&welcome} enter={()=>landing(false)}/>
  const active=page==='todo'||page==='shopping'?'lists':page==='item'?'inbox':page==='pile'?'now':page
@@ -115,9 +117,9 @@ function Now(){
  const [time,set]=state(Date.now())
  effect(()=>{let t=setInterval(()=>set(Date.now()),1000);return()=>clearInterval(t)},[])
  const duration=(x?.short?5:x?.minutes)*60000,remaining=Math.max(0,duration-(time-x?.started))
- return <><Scene/><Top/><section className="card focus" key={x?.id}>
+ return <><Scene/><Top/><section className={"card focus"+(x?.tiny?" breaking":"")} key={x?.id}>
  <div className="eyebrow"><Sparkles size={17} fill="currentColor"/>One Thing</div>
- {x?<><h1><button onClick={()=>go('item/'+x.id)}>{x.title}</button></h1>
+ {x?<><h1><button onClick={()=>go('item/'+x.id+'/now')}>{x.title}</button></h1>
  <div className="time"><Clock3 size={17}/>{remaining?(x.short?'Just start · '+Math.floor(remaining/60000)+':'+String(Math.floor(remaining/1000)%60).padStart(2,'0'):Math.ceil(remaining/60000)+' min'):'Keep going?'}<div className="track"><div style={{width:Math.min(100,remaining/duration*100)+'%'}}/></div></div>
  {x.tiny&&<div className="steps">{x.tiny.map((e,i)=><Tick key={e.id} checked={e.checked} text={e.text} onClick={()=>patch(x,{step:i},'Step updated')}/>)}</div>}
  {!remaining&&<button className="soft full" onClick={()=>patch(x,{action:'resume'},'Timer restarted')}>Keep going</button>}
@@ -141,16 +143,16 @@ function Card({x}){
  const sub=x.url?new URL(x.url).hostname.replace(/^www\./,''):x.kind==='contact'?x.phone||x.email:x.kind==='recipe'?x.ingredients.length+' ingredients':x.kind==='shopping'?x.entries.length+' items':x.kind==='task'?x.state==='done'?'Done':x.minutes+' min':null
  return <button className="card itemrow" onClick={()=>go('item/'+x.id+'/'+path)}>
  <Badge item={x}/><span className="fill"><strong>{x.title}</strong><small>{x.pinned&&<Pin size={13}/>}{type(x)[0]}{sub&&' · '+sub}</small></span>
- <time>{dateOf(x.created,user.settings.timezone)}</time></button>
+ <time>{dateOf(x.created,user.settings.timezone)===dateOf(Date.now(),user.settings.timezone)?new Date(x.created).toLocaleTimeString("en-US",{timeZone:user.settings.timezone,hour:"numeric",minute:"2-digit"}).toLowerCase():dateOf(x.created,user.settings.timezone)}</time></button>
 }
 function Empty({children='A little room to breathe.'}){return <div className="empty"><Mini mode="book" size={120}/><p>{children}</p></div>}
 function InboxPage(){
- const {items}=useApp()
+ const {items,user}=useApp()
  const [filter,select]=state('all')
  const results=items.filter(x=>filter==='archived'?x.archived:!x.archived&&(filter==='all'||filter===x.kind||filter==='pinned'&&x.pinned))
  return <><Top/><Title mode="book">Inbox</Title><div className="chips">
  {Object.entries({all:['All'],pinned:['Pinned',Pin],...types,archived:['Archived',Archive]}).map(([key,[label,Icon]])=><button key={key} aria-pressed={key===filter} onClick={()=>select(key)}><span>{Icon&&<Icon size={16}/>}{label}</span></button>)}
- </div><div className="stack">{results.map(x=><Card x={x} key={x.id}/>)}</div>{!results.length&&<Empty>Nothing here yet. Tap + to save something.</Empty>}</>
+ </div><div className="stack">{results.map((x,i)=><React.Fragment key={x.id}>{(!i||dateOf(x.created,user.settings.timezone)!==dateOf(results[i-1].created,user.settings.timezone))&&<h3>{dateOf(x.created,user.settings.timezone)===dateOf(Date.now(),user.settings.timezone)?'Today':dateOf(x.created,user.settings.timezone)}</h3>}<Card x={x}/></React.Fragment>)}</div>{!results.length&&<Empty>Nothing here yet. Tap + to save something.</Empty>}</>
 }
 function Find(){
  const [value,set]=state(''),[results,show]=state([]),[error,warn]=state(''),{items}=useApp()
@@ -195,7 +197,7 @@ function Sheet({children}){
  return <dialog ref={dialog} onCancel={close} onClick={e=>{if(e.target===dialog.current)close()}}><section><button className="round dismiss" aria-label="Close" onClick={close}><X/></button>{children}</section></dialog>
 }
 function Capture(){
- const {share,close,notify,run}=useApp()
+ const {share,close,notify,refresh}=useApp()
  const [text,set]=state(share?.body||''),[file,attach]=state(share?.file),[error,warn]=state(''),[busy,saving]=state(false),[recording,record]=state(false)
  const input=ref(),rec=ref(),field=ref(),live=ref(true)
  effect(()=>{field.current.focus();return()=>{live.current=false;rec.current?.stream.getTracks().forEach(t=>t.stop())}},[])
@@ -221,10 +223,10 @@ function Capture(){
  const x=r.item
  notify({message:x.kind==='shopping'?'Added to Shopping':'Saved as '+type(x)[0],fix:x.id,undo:r.undo})
  close()
- await run('me')
+ await refresh()
  }catch(e){saving(false);warn(e.message)}
  }
- return <><div className="capturetitle"><h2>Quick capture</h2><Mini size={72}/></div>
+ return <><div className="grip"/><div className="capturetitle"><h2>Quick capture</h2><Mini size={72}/></div>
  <p>Drop it here. I’ll sort it for you.</p>
  <div className="writing"><textarea ref={field} placeholder="A thought, a link, a little thing…" maxLength={20000} value={text} aria-label="Capture text" onPaste={e=>{if(e.clipboardData.files.length)attach(e.clipboardData.files[0])}} onChange={e=>{set(e.target.value);warn('')}} onKeyDown={e=>{if(e.key==='Enter'&&(e.ctrlKey||e.metaKey)&&!busy&&(text.trim()||file))save()}}/>
  {file&&<button className="filename" onClick={()=>attach(null)}>{file.name||'Attachment'}<X size={18}/></button>}
@@ -255,7 +257,7 @@ function Editor({x}){
  effect(()=>{if(!modified.current&&status==='Saved')set(x.body)},[x.body])
  effect(()=>{const el=field.current;el.style.height='0px';el.style.height=el.scrollHeight+'px'},[body])
  effect(()=>{window.addEventListener('pagehide',flush);return()=>{window.removeEventListener('pagehide',flush);clearTimeout(pending.current)}},[])
- return <><textarea className="editor" aria-label="Edit text" ref={field} value={body} maxLength={20000} onBlur={flush} onChange={e=>{set(e.target.value);modified.current=true;info('Editing…');clearTimeout(pending.current);pending.current=setTimeout(flush,900)}}/><small role="status">{status}</small></>
+ return <><textarea className="editor" aria-label="Edit text" ref={field} value={body} maxLength={20000} onBlur={flush} onChange={e=>{set(e.target.value);modified.current=true;info('Editing…');clearTimeout(pending.current);pending.current=setTimeout(flush,900)}}/><small className="saved" role="status">{status==='Saved'&&<CheckCheck size={16}/>}{status}</small></>
 }
 function Detail({x}){
  const {items,notify,user,patch,run,open,path}=useApp()
@@ -268,15 +270,16 @@ function Detail({x}){
  const note=['note','heard','ai_snippet'].includes(x.kind)
  return <><Top back={back} label={back[0].toUpperCase()+back.slice(1)}><div className="actions"><button aria-label="Pin" aria-pressed={!!x.pinned} onClick={()=>patch(x,{pinned:!x.pinned},x.pinned?'Unpinned':'Pinned')}><Pin/></button><button aria-label="Copy" onClick={()=>copy(x.body)}><Copy/></button></div></Top>
  <div className="detailhead"><button onClick={()=>open(x.id)}><Badge item={x}/>{type(x)[0]}<ChevronDown size={17}/></button><time>{dateOf(x.created,user.settings.timezone)}</time></div>
- {!note&&<h1>{x.title}</h1>}
- {x.file&&(x.file.audio?<audio controls src={endpoint(x)}/>:<img className="preview" alt={x.title} src={endpoint(x)}/>)}
- {note||edit?<div className="card textcard"><Editor key={x.id} x={x}/></div>:<>
+ {x.kind==='contact'&&<div className="initials">{x.title.split(/\s+/).slice(0,2).map(w=>w[0]?.toUpperCase())}</div>}{!note&&<h1>{x.kind==='shopping'?(x.entries.length===1?x.entries[0].text:'Shopping list'):x.title}</h1>}
+ {x.file&&(x.file.audio?<audio controls src={endpoint(x)}/>:x.kind==='video'&&x.url?<a className="videolink" href={x.url} aria-label="Play video"><img className="preview" alt={x.title} src={endpoint(x)}/><span><Play size={26} fill="currentColor"/></span></a>:<img className="preview" alt={x.title} src={endpoint(x)}/>)}
+ {note||edit?<div className={"card textcard "+(note&&!x.file?'paper':'')}><Editor key={x.id} x={x}/></div>:<>
  {x.kind==='recipe'&&<>
  <h3>Ingredients · {x.ingredients.length}</h3>
  <section className="card recipe">{x.ingredients.map((s,i)=><div key={i}>{s}</div>)}</section>
  <button className="primary" disabled={!x.ingredients.length} onClick={()=>patch(x,{action:'ingredients'},'Added to Shopping')}><ShoppingBasket size={21}/>Add to shopping list</button>
  <h3>Steps</h3>{x.steps.map((s,i)=><div className="step" key={i}><span>{i+1}</span>{s}</div>)}</>}
- {x.kind==='contact'&&<div className="card rows">{[x.phone,x.email].map((s,i)=>s&&<div className="listrow" key={i}><a href={(i?'mailto:':'tel:')+s}>{i?<Mail/>:<Phone/>}{s}</a><button aria-label="Copy contact" onClick={()=>copy(s)}><Copy/></button></div>)}</div>}
+ {x.kind==='contact'&&<div className="card rows contact">{[x.phone,x.email].map((s,i)=>s&&<div className="listrow" key={i}><a href={(i?'mailto:':'tel:')+s}>{i?<Mail/>:<Phone/>}{s}</a><button aria-label="Copy contact" onClick={()=>copy(s)}><Copy/></button></div>)}</div>}
+ {!edit&&['contact','task','link','video'].includes(x.kind)&&x.body.includes('\n')&&<p className="extra">{x.body.split('\n').filter(l=>l!==x.title&&!x.url?.includes(l)&&!l.includes(x.phone||'\0')&&!l.includes(x.email||'\0')).join('\n')}</p>}
  {x.kind==='task'&&<><label className="card row">Estimate<select aria-label="Estimate" value={x.minutes} onChange={e=>patch(x,{minutes:+e.target.value},'Estimate saved')}>{[...new Set([5,10,15,20,30,45,60,x.minutes])].sort((a,b)=>a-b).map(n=><option key={n} value={n}>{n} min</option>)}</select></label>
  <button className="primary" onClick={async()=>{if(await patch(x,{action:'now'},'Ready'))go('now')}}><Sun/>Focus now</button>
  <div className="pair"><button className="soft" onClick={()=>patch(x,{action:'toggle'},'Task updated')}>{x.state==='done'?'Reopen':'Done'}</button><button className="soft" onClick={()=>patch(x,{action:'later'},'Moved to Later')}>Later</button></div></>}
