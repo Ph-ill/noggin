@@ -1,0 +1,304 @@
+import React,{useState as state,useEffect as effect,useRef as ref,useContext,createContext} from 'react'
+import {createRoot} from 'react-dom/client'
+import {Sun,Inbox,Plus,ListChecks,Search,Settings,ArrowLeft,ChevronRight,Layers,Check,SkipForward,LifeBuoy,Clock3,Link2,Play,ShoppingBasket,CookingPot,ContactRound,SquareCheckBig,Sparkles,StickyNote,MessagesSquare,Pin,Archive,Copy,Trash2,X,Mic,ImagePlus,ArrowUp,AudioLines,Image,Send,ArrowUpRight,Phone,Mail,ChevronDown,Undo2,LogOut,Monitor,Moon,Bell,Globe,CheckCheck,PenLine,RotateCcw,Shuffle,Ellipsis,LoaderCircle} from 'lucide-react'
+import {Buddy,Scene,Mini} from './art'
+import './style.css'
+const Ctx=createContext(null)
+const useApp=()=>useContext(Ctx)
+const bot='https://t.me/N0gginbot'
+const types={
+ note:['Note',StickyNote,'yellow'],task:['Task',SquareCheckBig,'purple'],link:['Link',Link2,'blue'],video:['Video',Play,'pink'],recipe:['Recipe',CookingPot,'peach'],contact:['Contact',ContactRound,'mint'],shopping:['Shopping',ShoppingBasket,'mint'],heard:['Heard',MessagesSquare,'blue'],ai_snippet:['AI snippet',Sparkles,'purple']
+}
+const type=x=>x.file&&x.kind==='note'?x.file.audio?['Voice note',AudioLines,'pink']:['Photo',Image,'blue']:types[x.kind]
+const endpoint=x=>'/api/v1/items/'+x.id+'/attachment'
+const dateOf=(x,timezone)=>new Date(x).toLocaleDateString('en-US',{month:'short',day:'numeric',timeZone:timezone})
+const params=new URLSearchParams(location.search)
+const route=()=>location.hash.slice(1)||'now'
+function go(path){location.hash=path}
+async function api(path,method='GET',data){
+ const form=data instanceof FormData
+ const res=await fetch('/api/v1/'+path,{method,headers:form?{}:{'Content-Type':'application/json'},body:form?data:JSON.stringify(data)})
+ const json=await res.json()
+ if(!res.ok)throw Error(json.error)
+ return json
+}
+function useDelay(fn,deps,ms=300){
+ effect(()=>{const timer=setTimeout(fn,ms);return()=>clearTimeout(timer)},deps)
+}
+function App(){
+ const [user,setUser]=state(),[items,setItems]=state([]),[path,setPath]=state(route),[sheet,open]=state(null),[toast,notify]=state(null),[yay,celebrate]=state(false),[welcome,landing]=state(params.has('welcome')),[share,shared]=state(null)
+ const generation=ref(0)
+ const system=matchMedia('(prefers-color-scheme: dark)')
+ const [dark,theme]=state(system.matches)
+ const preference=user?.settings.theme||localStorage.theme||'system'
+ effect(()=>{
+ const update=()=>theme(system.matches)
+ system.addEventListener('change',update)
+ return()=>system.removeEventListener('change',update)
+ },[])
+ const night=preference==='system'?dark:preference==='dark'
+ effect(()=>{
+ document.documentElement.dataset.theme=night?'dark':'light'
+ document.querySelector('meta[name=theme-color]').content=night?'#1b1b2a':'#fffbf5'
+ if(user)localStorage.theme=user.settings.theme
+ },[night,preference,user])
+ const refresh=async()=>{
+ const n=++generation.current
+ try{
+ const me=await api('me'),all=await api('items')
+ if(generation.current===n){setUser(me);setItems(all)}
+ }catch(e){if(n===generation.current){setUser(null);setItems([]);open(null)}}
+ }
+ effect(()=>{
+ refresh()
+ function change(){setPath(route());window.scrollTo(0,0);open(null)}
+ window.addEventListener('hashchange',change)
+ if('serviceWorker' in navigator){
+ navigator.serviceWorker.register('/sw.js').catch(()=>{})
+ if(params.has('share')){
+ navigator.serviceWorker.addEventListener('message',e=>{shared(e.data);open('capture')},{once:true})
+ navigator.serviceWorker.ready.then(r=>r.active.postMessage({share:params.get('share')}))
+ }
+ }
+ if(location.search)history.replaceState(null,'','/'+location.hash)
+ return()=>window.removeEventListener('hashchange',change)
+ },[])
+ effect(()=>{
+ if(!user)return
+ const stream=new EventSource('/api/v1/events')
+ stream.onmessage=refresh
+ window.addEventListener('focus',refresh)
+ return()=>{stream.close();window.removeEventListener('focus',refresh)}
+ },[user?.id])
+ useDelay(()=>notify(null),[toast],6500)
+ useDelay(()=>celebrate(false),[yay],1750)
+ async function run(path,method,data,message,done){
+ try{
+ const result=await api(path,method,data)
+ if(done){celebrate(true);navigator.vibrate?.([35,40,65])}
+ if(message)notify({message:typeof message==='function'?message(result):message,undo:result.undo})
+ await refresh()
+ return result
+ }catch(e){notify({message:e.message})}
+ }
+ const patch=(x,data,message)=>run('items/'+x.id,'PATCH',data,message,data.action==='done'||data.action==='toggle'&&x.state!=='done')
+ const [page,id]=path.split('/')
+ const value={user,items,open,notify,run,patch,path,share,shared,close:()=>{open(null);shared(null)}}
+ if(user===undefined)return <div className="loading"><Mini/></div>
+ if(!user||welcome)return <Login welcome={user&&welcome} enter={()=>landing(false)}/>
+ const active=page==='todo'||page==='shopping'?'lists':page==='item'?'inbox':page==='pile'?'now':page
+ return <Ctx.Provider value={value}><div className="shell">
+ <main key={page} className={page}>
+ {page==='now'?<Now/>:page==='inbox'?<InboxPage/>:page==='find'?<Find/>:page==='settings'?<Preferences/>:page==='item'?<Detail x={items.find(i=>i.id===id)}/>:page==='pile'?<Pile/>:<Lists shopping={page!=='todo'}/>}
+ </main>
+ <nav aria-label="Main navigation">
+ {[[Sun,'Now','now'],[Inbox,'Inbox','inbox'],[Plus,'Capture'],[ListChecks,'Lists','lists'],[Search,'Find','find']].map(([Icon,label,key])=><button key={label} aria-current={active===key&&key?'page':undefined} aria-label={label} className={key?'navitem':'add'} onClick={()=>key?go(key):open('capture')}><span><Icon size={key?23:32}/></span>{key&&label}</button>)}
+ </nav>
+ {sheet&&<Sheet>{sheet==='capture'?<Capture/>:<Kinds item={items.find(x=>x.id===sheet)}/>}</Sheet>}
+ {toast&&!sheet&&<div className="toast" role="status"><span>{toast.message}</span>{toast.fix&&<button onClick={()=>{open(toast.fix);notify(null)}}>Fix</button>}{toast.undo&&<button onClick={()=>run('undo/'+toast.undo,'POST',{},'Undone')}><Undo2 size={17}/>Undo</button>}</div>}
+ {yay&&<div className="yay" aria-live="polite">{Array.from({length:25},(_,i)=><i key={i} style={{'--angle':i*14+'deg','--distance':(80+i*71%148)+'px',background:['#ffa573','#9673ed','#72c2a1','#f7cc63'][i%4]}}/>)}<div><Mini size={138}/><h2>You did it!</h2></div></div>}
+ </div></Ctx.Provider>
+}
+function Wordmark(){return <div className="wordmark"><svg viewBox="0 0 160 158" width="37" aria-hidden="true"><Buddy mode="head"/></svg>Noggin</div>}
+function Login({welcome,enter}){
+ return <div className="shell login"><Scene mode="happy"/><section><Wordmark/><h1>{welcome?'You’re in!':params.has('expired')?'Let’s try again':'Give your head a little more space.'}</h1>
+ <p>{welcome?'Your thoughts are all in one place.':params.has('expired')?'That link has expired or was already used. Ask Noggin for a fresh one.':<>Open <b>@N0gginbot</b> on Telegram and send <b>/login</b> for a private sign-in link.</>}</p>
+ {welcome?<button className="primary" onClick={enter}>Open Noggin <ChevronRight/></button>:<a className="primary" href={bot+'?start=login'}><Send size={20}/>Open Telegram</a>}</section></div>
+}
+function Top({back,label,children}){
+ return <header>{back?<button className="back" onClick={()=>go(back)}><ArrowLeft size={21}/>{label||'Back'}</button>:<Wordmark/>}{children||(!back&&<button className="round" aria-label="Settings" onClick={()=>go('settings')}><Settings size={22}/></button>)}</header>
+}
+function Title({children,mode}){return <div className="title"><h1>{children}</h1><Mini mode={mode} size={89}/></div>}
+function Now(){
+ const {items,patch,open}=useApp()
+ const all=items.filter(x=>x.kind==='task'&&!x.archived&&x.state!=='done'),x=all.find(x=>x.state==='now')
+ const [time,set]=state(Date.now())
+ effect(()=>{let t=setInterval(()=>set(Date.now()),1000);return()=>clearInterval(t)},[])
+ const duration=(x?.short?5:x?.minutes)*60000,remaining=Math.max(0,duration-(time-x?.started))
+ return <><Scene/><Top/><section className="card focus" key={x?.id}>
+ <div className="eyebrow"><Sparkles size={17} fill="currentColor"/>One Thing</div>
+ {x?<><h1><button onClick={()=>go('item/'+x.id)}>{x.title}</button></h1>
+ <div className="time"><Clock3 size={17}/>{remaining?(x.short?'Just start · '+Math.floor(remaining/60000)+':'+String(Math.floor(remaining/1000)%60).padStart(2,'0'):Math.ceil(remaining/60000)+' min'):'Keep going?'}<div className="track"><div style={{width:Math.min(100,remaining/duration*100)+'%'}}/></div></div>
+ {x.tiny&&<div className="steps">{x.tiny.map((e,i)=><Tick key={e.id} checked={e.checked} text={e.text} onClick={()=>patch(x,{step:i},'Step updated')}/>)}</div>}
+ {!remaining&&<button className="soft full" onClick={()=>patch(x,{action:'resume'},'Timer restarted')}>Keep going</button>}
+ <button className="primary" onClick={()=>patch(x,{action:'done'},'Nicely done!')}><Check size={23} strokeWidth={3}/>Done</button>
+ <div className="pair"><button className="soft" onClick={()=>patch(x,{action:'stuck'},'Let’s start small')}><LifeBuoy/>Stuck</button><button className="soft" onClick={()=>patch(x,{action:'skip'},'Back in the pile')}><SkipForward/>Not now</button></div></>:<><h1>{all.length?'Take your pick':'A clear moment'}</h1><p>{all.length?'Your tasks are here when you want them.':'Add a task whenever you’re ready.'}</p><button className="primary" onClick={()=>all.length?go('pile'):open('capture')}><Plus/>{all.length?'Pick a task':'Capture something'}</button></>}
+ </section><button className="pilelink" onClick={()=>go('pile')}><Layers size={21}/>Task pile <span className="count">{all.filter(i=>i!==x).length}</span><ChevronRight size={20}/></button></>
+}
+function Pile(){
+ const {items,run,patch}=useApp()
+ const tasks=items.filter(x=>x.kind==='task'&&!x.archived&&x.state!=='done')
+ return <><Top back="now" label="Now"/><Title>Task pile</Title>
+ {tasks.length?<button className="primary" onClick={async()=>{if(await run('choose','POST',{},'Picked for you'))go('now')}}><Shuffle/>You choose</button>:<Empty/>}
+ {['next','later','now'].map(key=><React.Fragment key={key}>{tasks.some(t=>t.state===key)&&<h3>{key}</h3>}{tasks.filter(t=>t.state===key).map(t=><div className="card row" key={t.id}><button className="fill" onClick={async()=>{if(await patch(t,{action:'now'},'Ready to go'))go('now')}}>{t.title}<small>{t.minutes} min</small></button><button className="accent" onClick={()=>patch(t,{action:key==='later'?'next':'later'},'Moved')}>{key==='later'?'Next':'Later'}</button></div>)}</React.Fragment>)}</>
+}
+function Badge({item}){
+ const [label,Icon,color]=type(item)
+ return <span aria-label={label} className={'badge '+color}><Icon size={22}/></span>
+}
+function Card({x}){
+ const {user,path}=useApp()
+ const sub=x.url?new URL(x.url).hostname.replace(/^www\./,''):x.kind==='contact'?x.phone||x.email:x.kind==='recipe'?x.ingredients.length+' ingredients':x.kind==='shopping'?x.entries.length+' items':x.kind==='task'?x.state==='done'?'Done':x.minutes+' min':null
+ return <button className="card itemrow" onClick={()=>go('item/'+x.id+'/'+path)}>
+ <Badge item={x}/><span className="fill"><strong>{x.title}</strong><small>{x.pinned&&<Pin size={13}/>}{type(x)[0]}{sub&&' · '+sub}</small></span>
+ <time>{dateOf(x.created,user.settings.timezone)}</time></button>
+}
+function Empty({children='A little room to breathe.'}){return <div className="empty"><Mini mode="book" size={120}/><p>{children}</p></div>}
+function InboxPage(){
+ const {items}=useApp()
+ const [filter,select]=state('all')
+ const results=items.filter(x=>filter==='archived'?x.archived:!x.archived&&(filter==='all'||filter===x.kind||filter==='pinned'&&x.pinned))
+ return <><Top/><Title mode="book">Inbox</Title><div className="chips">
+ {Object.entries({all:['All'],pinned:['Pinned',Pin],...types,archived:['Archived',Archive]}).map(([key,[label,Icon]])=><button key={key} aria-pressed={key===filter} onClick={()=>select(key)}><span>{Icon&&<Icon size={16}/>}{label}</span></button>)}
+ </div><div className="stack">{results.map(x=><Card x={x} key={x.id}/>)}</div>{!results.length&&<Empty>Nothing here yet. Tap + to save something.</Empty>}</>
+}
+function Find(){
+ const [value,set]=state(''),[results,show]=state([]),[error,warn]=state(''),{items}=useApp()
+ effect(()=>{
+ let live=true
+ const t=setTimeout(async()=>{if(!value.trim())return
+ try{const data=await api('items?q='+encodeURIComponent(value));if(live){show(data);warn('')}}catch(e){if(live)warn(e.message)}},380)
+ return()=>{clearTimeout(t);live=false}
+ },[value,items])
+ return <><Top/><Title>Find</Title><label className="card search"><Search/><input aria-label="Search" type="search" placeholder="What’s on your mind?" value={value} onChange={e=>set(e.target.value)} maxLength={500}/></label>
+ {value.trim()?<><h3>Results</h3>{error?<p>{error}</p>:results.length?<div className="stack">{results.map(x=><Card x={x} key={x.id}/>)}</div>:<Empty>Try another word or two.</Empty>}</>:<><h3>Try asking</h3><section className="card rows">{['Sam’s number','That pasta recipe','Links from this week','What’s on my shopping list?'].map((q,i)=><button key={i} onClick={()=>set(q)}><Badge item={{kind:['contact','recipe','link','shopping'][i]}}/>{q}<ArrowUpRight size={18}/></button>)}</section></>}
+ </>
+}
+function Tick({checked,text,onClick}){return <button className="tick" role="checkbox" aria-checked={checked} onClick={onClick}><span>{checked&&<Check size={17} strokeWidth={3}/>}</span><span>{text}</span></button>}
+function Lists({shopping}){
+ const {items,patch,run}=useApp()
+ const [draft,set]=state(''),[busy,saving]=state(false)
+ const list=shopping?'shopping':'todo'
+ const all=items.filter(x=>!x.archived&&x.kind===(shopping?'shopping':'task')).reverse().flatMap(x=>shopping?x.entries.map(e=>({...e,x})):[{id:x.id,checked:x.state==='done',text:x.title,x}])
+ const done=all.filter(e=>e.checked)
+ async function add(e){
+ e.preventDefault()
+ if(!draft.trim())return
+ saving(true)
+ const r=await run('items','POST',{body:draft,kind:shopping?'shopping':'task'},'Added')
+ if(r)set('')
+ saving(false)
+ }
+ return <><Top/><Title mode={shopping?'basket':'book'}>Lists</Title>
+ <div className="segment"><button aria-pressed={shopping} onClick={()=>go('shopping')}><ShoppingBasket/>Shopping</button><button aria-pressed={!shopping} onClick={()=>go('todo')}><ListChecks/>To-do</button></div>
+ <form className="card search" onSubmit={add}><Plus/><input value={draft} onChange={e=>set(e.target.value)} placeholder={shopping?'Add an item…':'Add a task…'} aria-label="Add to list"/>{draft&&<button disabled={busy} aria-label="Add"><ArrowUp/></button>}</form>
+ {[false,true].map(checked=>{
+ const rows=all.filter(x=>x.checked===checked)
+ return rows.length?<React.Fragment key={String(checked)}><div className="sectionhead"><h3>{checked?'Ticked':shopping?'To pick up':'To do'} · {rows.length}</h3>{checked&&<button onClick={()=>run('lists/'+list+'/clear','POST',{},'Ticked items cleared')}>Clear ticked</button>}</div>
+ <div className="card rows">{rows.map(e=><div key={e.id} className="listrow"><Tick {...e} onClick={()=>patch(e.x,shopping?{entry:e.id}:{action:'toggle'},e.checked?'Back on the list':'Ticked')}/>{!shopping&&<button aria-label="View task" onClick={()=>go('item/'+e.id+'/todo')}>{e.x.minutes} min<ChevronRight size={16}/></button>}</div>)}</div></React.Fragment>:null
+ })}{!all.length&&<Empty/>}</>
+}
+function Sheet({children}){
+ const {close}=useApp()
+ const dialog=ref()
+ effect(()=>{const el=dialog.current;el.showModal();return()=>el.close()},[])
+ return <dialog ref={dialog} onCancel={close} onClick={e=>{if(e.target===dialog.current)close()}}><section><button className="round dismiss" aria-label="Close" onClick={close}><X/></button>{children}</section></dialog>
+}
+function Capture(){
+ const {share,close,notify,run}=useApp()
+ const [text,set]=state(share?.body||''),[file,attach]=state(share?.file),[error,warn]=state(''),[busy,saving]=state(false),[recording,record]=state(false)
+ const input=ref(),rec=ref(),field=ref(),live=ref(true)
+ effect(()=>{field.current.focus();return()=>{live.current=false;rec.current?.stream.getTracks().forEach(t=>t.stop())}},[])
+ async function voice(){
+ if(recording){rec.current.stop();record(false);return}
+ let stream
+ try{
+ stream=await navigator.mediaDevices.getUserMedia({audio:true})
+ if(!live.current){stream.getTracks().forEach(t=>t.stop());return}
+ const r=rec.current=new MediaRecorder(stream),buffers=[]
+ r.ondataavailable=e=>buffers.push(e.data)
+ r.onstop=()=>{stream.getTracks().forEach(t=>t.stop());attach(new File(buffers,'Voice note',{type:r.mimeType}));record(false)}
+ r.start();record(true);warn('')
+ }catch{stream?.getTracks().forEach(t=>t.stop());warn('Recording needs microphone access and HTTPS. You can also upload audio.')}
+ }
+ async function save(){
+ const data=new FormData()
+ if(file)data.set('file',file)
+ if(text.trim())data.set('body',text)
+ saving(true)
+ try{
+ const r=await api('items','POST',data)
+ const x=r.item
+ notify({message:x.kind==='shopping'?'Added to Shopping':'Saved as '+type(x)[0],fix:x.id,undo:r.undo})
+ close()
+ await run('me')
+ }catch(e){saving(false);warn(e.message)}
+ }
+ return <><div className="capturetitle"><h2>Quick capture</h2><Mini size={72}/></div>
+ <p>Drop it here. I’ll sort it for you.</p>
+ <div className="writing"><textarea ref={field} placeholder="A thought, a link, a little thing…" maxLength={20000} value={text} aria-label="Capture text" onPaste={e=>{if(e.clipboardData.files.length)attach(e.clipboardData.files[0])}} onChange={e=>{set(e.target.value);warn('')}} onKeyDown={e=>{if(e.key==='Enter'&&(e.ctrlKey||e.metaKey)&&!busy&&(text.trim()||file))save()}}/>
+ {file&&<button className="filename" onClick={()=>attach(null)}>{file.name||'Attachment'}<X size={18}/></button>}
+ <div className="tools"><input hidden ref={input} type="file" accept="image/*,audio/*" onChange={e=>attach(e.target.files[0])}/><button onClick={()=>input.current.click()}><ImagePlus/>Photo</button><button aria-pressed={recording} onClick={voice}><Mic/>{recording?'Stop':'Voice'}</button></div></div>
+ {error&&<p className="error" role="alert">{error}</p>}
+ <button disabled={recording||busy||(!text.trim()&&!file)} className="primary" onClick={save}>{busy?<><LoaderCircle className="spin"/>Saving…</>:<>Save <ArrowUp size={20}/></>}</button></>
+}
+function Kinds({item}){
+ const {patch,close}=useApp()
+ return <><h2>Change type</h2><div className="kinds">{Object.entries(types).map(([kind,[name]])=><button key={kind} aria-pressed={item?.kind===kind} onClick={async()=>{await patch(item,{kind},'Type updated');close()}}><Badge item={{kind}}/>{name}</button>)}</div></>
+}
+function Editor({x}){
+ const {notify}=useApp()
+ const [body,set]=state(x.body),[status,info]=state('Saved'),field=ref(),pending=ref(),modified=ref(false),queue=ref(Promise.resolve())
+ function flush(){
+ if(!modified.current)return
+ const value=field.current.value
+ modified.current=false
+ clearTimeout(pending.current)
+ queue.current=queue.current.then(async()=>{
+ try{
+ const {undo}=await api('items/'+x.id,'PATCH',{body:value})
+ info('Saved')
+ if(undo)notify({message:'Changes saved',undo})
+ }catch(e){info(e.message)}
+ })
+ }
+ effect(()=>{if(!modified.current&&status==='Saved')set(x.body)},[x.body])
+ effect(()=>{const el=field.current;el.style.height='0px';el.style.height=el.scrollHeight+'px'},[body])
+ effect(()=>{window.addEventListener('pagehide',flush);return()=>{window.removeEventListener('pagehide',flush);clearTimeout(pending.current)}},[])
+ return <><textarea className="editor" aria-label="Edit text" ref={field} value={body} maxLength={20000} onBlur={flush} onChange={e=>{set(e.target.value);modified.current=true;info('Editing…');clearTimeout(pending.current);pending.current=setTimeout(flush,900)}}/><small role="status">{status}</small></>
+}
+function Detail({x}){
+ const {items,notify,user,patch,run,open,path}=useApp()
+ const [edit,toggle]=state(false)
+ const back=path.split('/')[2]||'inbox'
+ async function copy(value){
+ try{await navigator.clipboard.writeText(value);notify({message:'Copied'})}catch{notify({message:'Select the text to copy it.'})}
+ }
+ if(!x)return <><Top back={back}/><Empty>That item is no longer here.</Empty></>
+ const note=['note','heard','ai_snippet'].includes(x.kind)
+ return <><Top back={back} label={back[0].toUpperCase()+back.slice(1)}><div className="actions"><button aria-label="Pin" aria-pressed={!!x.pinned} onClick={()=>patch(x,{pinned:!x.pinned},x.pinned?'Unpinned':'Pinned')}><Pin/></button><button aria-label="Copy" onClick={()=>copy(x.body)}><Copy/></button></div></Top>
+ <div className="detailhead"><button onClick={()=>open(x.id)}><Badge item={x}/>{type(x)[0]}<ChevronDown size={17}/></button><time>{dateOf(x.created,user.settings.timezone)}</time></div>
+ {!note&&<h1>{x.title}</h1>}
+ {x.file&&(x.file.audio?<audio controls src={endpoint(x)}/>:<img className="preview" alt={x.title} src={endpoint(x)}/>)}
+ {note||edit?<div className="card textcard"><Editor key={x.id} x={x}/></div>:<>
+ {x.kind==='recipe'&&<>
+ <h3>Ingredients · {x.ingredients.length}</h3>
+ <section className="card recipe">{x.ingredients.map((s,i)=><div key={i}>{s}</div>)}</section>
+ <button className="primary" disabled={!x.ingredients.length} onClick={()=>patch(x,{action:'ingredients'},'Added to Shopping')}><ShoppingBasket size={21}/>Add to shopping list</button>
+ <h3>Steps</h3>{x.steps.map((s,i)=><div className="step" key={i}><span>{i+1}</span>{s}</div>)}</>}
+ {x.kind==='contact'&&<div className="card rows">{[x.phone,x.email].map((s,i)=>s&&<div className="listrow" key={i}><a href={(i?'mailto:':'tel:')+s}>{i?<Mail/>:<Phone/>}{s}</a><button aria-label="Copy contact" onClick={()=>copy(s)}><Copy/></button></div>)}</div>}
+ {x.kind==='task'&&<><label className="card row">Estimate<select aria-label="Estimate" value={x.minutes} onChange={e=>patch(x,{minutes:+e.target.value},'Estimate saved')}>{[...new Set([5,10,15,20,30,45,60,x.minutes])].sort((a,b)=>a-b).map(n=><option key={n} value={n}>{n} min</option>)}</select></label>
+ <button className="primary" onClick={async()=>{if(await patch(x,{action:'now'},'Ready'))go('now')}}><Sun/>Focus now</button>
+ <div className="pair"><button className="soft" onClick={()=>patch(x,{action:'toggle'},'Task updated')}>{x.state==='done'?'Reopen':'Done'}</button><button className="soft" onClick={()=>patch(x,{action:'later'},'Moved to Later')}>Later</button></div></>}
+ {x.kind==='shopping'&&<section className="card rows">{x.entries.map(e=><Tick key={e.id} {...e} onClick={()=>patch(x,{entry:e.id},'Updated')}/>)}</section>}
+ {x.url&&<>{x.kind==='video'&&!x.file&&<a className="videotile" href={x.url}><Play size={50}/></a>}<p>{x.description}</p><a className="primary" href={x.url} target="_blank" rel="noreferrer">{x.kind==='video'?'Watch on ':'Open '}{new URL(x.url).hostname}<ArrowUpRight/></a></>}
+ </>}
+ <div className="footactions">{!note&&<button onClick={()=>toggle(!edit)}><PenLine/>{edit?'View':'Edit'}</button>}<button onClick={()=>patch(x,{archived:!x.archived},'Updated')}><Archive/>{x.archived?'Restore':'Archive'}</button>
+ <button onClick={async()=>{if(await run('items/'+x.id,'DELETE',{},'Removed'))go(back)}}><Trash2/>Delete</button></div>
+ </>
+}
+function Preferences(){
+ const {user,run}=useApp()
+ const g=user.settings
+ function change(key,value){run('me','PATCH',{[key]:value})}
+ return <><Top back="now"/><h1>Settings</h1><h3>Appearance</h3>
+ <div className="segment">{[['system',Monitor],['light',Sun],['dark',Moon]].map(([name,Icon])=><button key={name} aria-pressed={g.theme===name} onClick={()=>change('theme',name)}><Icon/>{name}</button>)}</div>
+ <h3>Gentle nudges</h3>
+ <section className="card rows prefs"><div><Bell size={20}/>Per day<div className="choices">{[0,1,3,5].map(n=><button key={n} aria-pressed={g.nudges===n} onClick={()=>change('nudges',n)}>{n||'Off'}</button>)}</div></div>
+ {['quietStart','quietEnd'].map((k,i)=><label key={k}><Moon size={20}/>{i?'Quiet until':'Quiet from'}<input aria-label={k} type="time" value={g[k]} onChange={e=>e.target.value&&change(k,e.target.value)}/></label>)}
+ <label><Globe size={20}/>Timezone<select aria-label="Timezone" value={g.timezone} onChange={e=>change('timezone',e.target.value)}>{[...new Set([g.timezone,'UTC',...Intl.supportedValuesOf('timeZone')])].map(z=><option key={z}>{z}</option>)}</select></label></section>
+ <h3>Telegram</h3><a className="card row" href={bot}><span className="badge blue"><Send size={20}/></span><span className="fill">@N0gginbot<small>{user.id.startsWith('dev-')?'Local demo':'Connected as '+user.name}</small></span><ArrowUpRight/></a>
+ <button className="logout" onClick={()=>run('session','DELETE')}><LogOut size={19}/>Log out</button>
+ </>
+}
+createRoot(document.getElementById('root')).render(<App/>)
