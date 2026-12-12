@@ -198,6 +198,50 @@ test("bot onboarding, credentials, note replacement and live lists", async (t) =
   await run(3, "", "block:1");
   assert.equal(service.user(1).status, "approved");
 });
+test("chat requests use the completion limit and only send configured reasoning effort", async (t) => {
+  const fetch = t.mock.method(globalThis, "fetch", async () =>
+    Response.json({
+      choices: [{ message: { content: '{"kind":"task","minutes":18}' } }],
+    }),
+  );
+  for (const effort of [undefined, "", "low", "none"]) {
+    const { service } = await setup(t, {
+      AI_API_KEY: "fixture",
+      AI_REASONING_EFFORT: effort,
+    });
+    const { item } = await service.scoped(1).capture({ body: "An idea" });
+    assert.equal(item.minutes, 18);
+    const body = JSON.parse(fetch.mock.calls.at(-1).arguments[1].body);
+    assert.equal(body.max_completion_tokens, 1200);
+    assert.ok(!Object.hasOwn(body, "max_tokens"));
+    if (effort) assert.equal(body.reasoning_effort, effort);
+    else assert.ok(!Object.hasOwn(body, "reasoning_effort"));
+  }
+});
+test("HTTP 400 warns without exposing the key or capture and falls back to local rules", async (t) => {
+  const key = "fixture-secret";
+  const body = "Call the dentist";
+  const { service } = await setup(t, { AI_API_KEY: key });
+  const warn = t.mock.method(console, "warn", () => {});
+  t.mock.method(globalThis, "fetch", async () =>
+    Response.json(
+      {
+        error: {
+          message: `Unsupported parameter: 'max_tokens'. ${key} ${body}`,
+        },
+      },
+      { status: 400 },
+    ),
+  );
+  const { item } = await service.scoped(1).capture({ body });
+  assert.equal(item.kind, "task");
+  const logs = warn.mock.calls
+    .map((call) => call.arguments.join(" "))
+    .join("\n");
+  assert.match(logs, /400.*Unsupported parameter: 'max_tokens'/);
+  assert.ok(!logs.includes(key));
+  assert.ok(!logs.includes(body));
+});
 test("optional provider validates JSON, retries, accounts for usage and observes the cap", async (t) => {
   const { service } = await setup(t, {
     AI_API_KEY: "fixture",
@@ -205,6 +249,7 @@ test("optional provider validates JSON, retries, accounts for usage and observes
   });
   let requests = 0,
     warnings = 0;
+  const warn = t.mock.method(console, "warn", () => {});
   service.events.on("budget", () => warnings++);
   t.mock.method(globalThis, "fetch", async () => {
     requests++;
@@ -233,6 +278,8 @@ test("optional provider validates JSON, retries, accounts for usage and observes
   await s.items("something");
   assert.equal(requests, 2);
   assert.equal(warnings, 1);
+  assert.equal(warn.mock.callCount(), 1);
+  assert.match(warn.mock.calls[0].arguments[0], /invalid JSON/);
 });
 test("recipe conversion, list clearing, archive, undo conflicts and search ownership", async (t) => {
   const { api } = await setup(t);

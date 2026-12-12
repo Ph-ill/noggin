@@ -55,6 +55,7 @@ Send messages directly or use `/start`, `/now`, `/list`, `/shop`, `/todo`, `/fin
 | AI_BASE_URL | https://api.openai.com/v1 | OpenAI-compatible base including version |
 | AI_API_KEY | Empty | Enables model-assisted sorting, steps and search |
 | AI_MODEL | gpt-4o-mini | Chat model with JSON mode |
+| AI_REASONING_EFFORT | Empty | Leave unset or blank to use the model default. Otherwise Noggin sends this value as `reasoning_effort`. For `gpt-6.2-sol`, use `low`, `medium`, `high` or `xhigh`. Use `none` only with models that support it. |
 | AI_TRANSCRIBE_MODEL | Empty | Enable audio transcription with a model and API key |
 | AI_MONTHLY_BUDGET_USD | 5 | Shared estimated spend ceiling per UTC month. Zero disables paid calls |
 | AI_USD_PER_MILLION | 1 | Estimated blended chat price per million tokens |

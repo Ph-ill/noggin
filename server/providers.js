@@ -160,6 +160,7 @@ export function provider(env, db, events) {
     "CREATE TABLE IF NOT EXISTS usage(month TEXT PRIMARY KEY,tokens INTEGER,cost REAL,warned INTEGER)",
   );
   const key = env.AI_API_KEY,
+    effort = env.AI_REASONING_EFFORT?.trim(),
     base = (env.AI_BASE_URL || "https://api.openai.com/v1").replace(/\/$/, "");
   const cap = Number(env.AI_MONTHLY_BUDGET_USD || 5);
   function available(tokens = 0, cost = 0) {
@@ -176,9 +177,35 @@ export function provider(env, db, events) {
     }
     return false;
   }
+  async function warnFailure(mode, response, ...content) {
+    const prefix = `AI ${mode} failed`;
+    if (!response) return console.warn(`${prefix} (request error)`);
+    const status = `${prefix} (HTTP ${response.status})`;
+    if (response.ok) return console.warn(`${status}: invalid JSON response`);
+
+    // Providers can echo credentials or prompt text in their error messages.
+    let message;
+    try {
+      message = (await response.json())?.error?.message;
+    } catch {
+      return console.warn(status);
+    }
+    if (typeof message !== "string") return console.warn(status);
+    for (const value of [key, ...content]) {
+      if (!value) continue;
+      message = message
+        .replaceAll(value, "[redacted]")
+        .replaceAll(JSON.stringify(value).slice(1, -1), "[redacted]");
+    }
+    message = message
+      .replace(/\bsk-[\w*-]+/g, "[redacted]")
+      .replace(/\s+/g, " ");
+    console.warn(`${status}: ${message.slice(0, 240)}`);
+  }
   async function request(mode, text) {
     if (!key || sensitive(text) || text.length > 12000) return;
-    for (let i = 0; i < 2 && available(); i++)
+    for (let i = 0; i < 2 && available(); i++) {
+      let response;
       try {
         const instructions = {
           classify:
@@ -192,7 +219,7 @@ export function provider(env, db, events) {
           instructions[mode] +
           " Return JSON only matching " +
           JSON.stringify(z.toJSONSchema(choices[mode]));
-        const response = await fetch(base + "/chat/completions", {
+        response = await fetch(base + "/chat/completions", {
           method: "POST",
           headers: {
             authorization: "Bearer " + key,
@@ -206,10 +233,14 @@ export function provider(env, db, events) {
               { role: "user", content: text },
             ],
             response_format: { type: "json_object" },
-            max_tokens: 1200,
+            max_completion_tokens: 1200,
+            reasoning_effort: effort || undefined,
           }),
         });
-        if (!response.ok) continue;
+        if (!response.ok) {
+          await warnFailure(mode, response, system, text);
+          continue;
+        }
         const data = await response.json(),
           raw = data.choices[0].message.content;
         const tokens =
@@ -223,7 +254,11 @@ export function provider(env, db, events) {
             .some((v) => typeof v === "string" && sensitive(v))
         )
           return result;
-      } catch {}
+        console.warn(`AI ${mode} failed: sensitive response rejected`);
+      } catch {
+        await warnFailure(mode, response);
+      }
+    }
   }
   return {
     async classify(text, kind) {
@@ -257,8 +292,9 @@ export function provider(env, db, events) {
       const form = new FormData();
       form.append("file", new Blob([buffer], { type: mime }), "voice." + ext);
       form.append("model", env.AI_TRANSCRIBE_MODEL);
+      let response;
       try {
-        const response = await fetch(base + "/audio/transcriptions", {
+        response = await fetch(base + "/audio/transcriptions", {
           method: "POST",
           headers: { authorization: "Bearer " + key },
           body: form,
@@ -269,7 +305,10 @@ export function provider(env, db, events) {
           available(0, Math.max(1, buffer.length / 240000) * 0.006);
           return small.or(z.string().max(20000)).parse(text);
         }
-      } catch {}
+      } catch {
+        // Report failures without logging audio, transcripts or parser errors.
+      }
+      await warnFailure("transcribe", response);
     },
   };
 }
