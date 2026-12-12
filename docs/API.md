@@ -4,13 +4,18 @@ Use the same origin as the web app. All routes below are relative to `/api/v1` e
 
 ## Authentication
 
-Telegram `/login` issues a single-use token valid for 15 minutes. Use one of these flows.
+The Mini App uses signed launch data. For browser and native sign-in, Telegram `/login` also issues a single-use magic token valid for 15 minutes.
 
+- **Telegram Mini App** sends `POST /auth/telegram` with `{"initData":"<raw Telegram.WebApp.initData string>"}`. Pass the entire query string unchanged in JSON. A successful response returns the same user object as `GET /me` and sets the 30-day HTTP-only `noggin` session cookie at path `/`. With an HTTPS `PUBLIC_BASE_URL` this cookie uses `SameSite=None; Secure` for embedded clients. Local HTTP uses `SameSite=Lax` without Secure.
 - A browser opens `GET /auth/magic?token=…` outside the API prefix. It sets the 30-day HTTP-only SameSite=Lax cookie `noggin` and redirects to `/?welcome=1`. An invalid or spent token redirects to `/?expired=1`. HTTPS origins set Secure.
 - A native client can exchange the same unspent token via `POST /session` with `{"token":"<magic token>"}`. The response is `{"token":"<session token>","user":{...}}`. Send the session token in `Authorization: Bearer <session token>` for up to 30 days. Keep it in secure device storage.
 - Only when DEV_LOGIN=1, `POST /dev/login` accepts `{"name":"Demo"}`, sets a session cookie and returns a user. Names are limited to 40 ASCII letters, digits, spaces, hyphens and underscores. This route uses a separate demo identity namespace.
 
-Every other API call requires an approved user and one of these credentials. The server derives the owner from the session. Clients never supply another user’s ID. Admin moderation runs in Telegram. Browser mutations require the configured origin when an Origin header is present.
+The server follows [Telegram’s bot-token validation procedure](https://core.telegram.org/bots/webapps#validating-data-received-via-the-mini-app). It decodes the query once, rejects duplicate keys and builds newline-separated `key=value` pairs sorted by key, excluding only `hash`. This includes `signature` if present. It derives a binary key with HMAC-SHA-256 keyed by `WebAppData` over the bot token, signs the data-check string with that key and compares the supplied digest in constant time. The signed `auth_date` is in Unix **seconds** and may be up to one hour old or 30 seconds ahead of server time.
+
+Only the signed `user.id` can select an existing approved account. A failed launch never creates a user or issues a session. Invalid or stale data returns 401. Unknown, pending and blocked accounts receive 403 with guidance. Send `/start` in the bot chat to request approval. A missing `TELEGRAM_BOT_TOKEN` returns 503. Keep launch data private and out of logs.
+
+Every other API call requires an approved user and one of these credentials. The server derives the owner from the session. Admin moderation runs in Telegram. API requests from the Mini App use Noggin’s own origin, including when framed by Telegram Web. Cross-site requests and mismatched Origin headers are rejected. Local HTTP also accepts the request’s HTTP host origin. Cookie-authenticated writes without Origin require `Sec-Fetch-Site: same-origin`. Native bearer clients can omit Origin.
 
 ## Endpoints
 

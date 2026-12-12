@@ -1,11 +1,11 @@
 import { kinds, local } from "./parse.js";
 import { ensure } from "./service.js";
 import { createHash } from "node:crypto";
+import { categories, inbox } from "../shared/inbox.js";
 const signature = (card) =>
   createHash("sha256").update(JSON.stringify(card)).digest("hex");
-const emoji = ["🔗", "🎬", "🛒", "🍝", "📞", "✅", "🤖", "📝", "👂"];
 const label = (k) =>
-  emoji[kinds.indexOf(k)] +
+  categories[k][1] +
   " " +
   (k === "ai_snippet" ? "AI snippet" : k[0].toUpperCase() + k.slice(1));
 const btn = (text, callback_data) => ({ text, callback_data });
@@ -18,6 +18,7 @@ const escape = (t) =>
 const undo = (t) => (t ? [[btn("↶ Undo", "undo:" + t)]] : []);
 const commands = {
   start: "Meet Noggin",
+  home: "Your pinned dashboard",
   now: "Focus on one thing",
   list: "Your lists",
   shop: "Shopping list",
@@ -44,7 +45,7 @@ const menu = [
   [btn("Open Noggin ↗", "login")],
 ];
 const help =
-  "Send anything to save it. Try “milk, bread and eggs” or “call Sam”. Ask “Sam’s number” or “what should I do now?”\n\nReply to a saved note to edit it. Tap its type to change where it lives.";
+  "Send anything to save it. Try “milk, bread and eggs” or “call Sam”. Ask “Sam’s number” or “what should I do now?”\n\nSee your latest captures by category with /home. Reply to a saved note to edit it. Tap its type to change where it lives.";
 const controls = (id) => [
   [
     btn("✓ Done", "done:" + id),
@@ -52,6 +53,64 @@ const controls = (id) => [
     btn("Not now", "skip:" + id),
   ],
 ];
+function shortTitle(item) {
+  const prefix = item.state === "done" ? "✓ " : "";
+  const title =
+    prefix +
+    (item.title || item.body).replace(/\s+/g, " ").trim().toWellFormed();
+  const chars = [...title];
+  return chars.length > 44
+    ? chars
+        .slice(0, 43)
+        .join("")
+        .replace(/[,\s]+$/, "") + "…"
+    : title;
+}
+export function homeCard(items, kind, page = 0) {
+  const { all, groups } = inbox(items);
+  const group = groups.get(kind);
+  const category = (key) => categories[key][1] + " " + categories[key][0];
+  const empty = "\n  · nothing yet";
+  if (group) {
+    const heading = category(kind) + " · " + group.length;
+    const back = [btn("← Back to home", "home")];
+    if (!group.length) return [heading + empty, [back]];
+    const pages = Math.ceil(group.length / 8);
+    page = Math.max(0, Math.min(page, pages - 1));
+    const rows = group.slice(page * 8, page * 8 + 8).map((x) => [
+      // Open details separately so item actions never replace the pinned card.
+      btn(shortTitle(x), "inspect:" + x.id),
+    ]);
+    const jump = (n) => "home:" + kind + ":" + n;
+    const nav = [];
+    if (page) nav.push(btn("← Newer", jump(page - 1)));
+    if (page + 1 < pages) nav.push(btn("Older →", jump(page + 1)));
+    if (nav.length) rows.push(nav);
+    rows.push(back);
+    return [heading + "\nNewest first · " + (page + 1) + " of " + pages, rows];
+  }
+
+  let text = "🌱 Noggin · Home";
+  const entities = [{ type: "bold", offset: 0, length: text.length }];
+  const buttons = [];
+  if (!all.length)
+    text += "\n\nSend a thought, link or photo to start your inbox.";
+  for (const [key, captures] of groups) {
+    const heading = category(key) + " · " + captures.length;
+    text += "\n\n";
+    entities.push({
+      type: "bold",
+      offset: text.length,
+      length: heading.length,
+    });
+    text += heading;
+    if (!captures.length) text += empty;
+    for (const item of captures.slice(0, 2))
+      text += "\n  • " + shortTitle(item);
+    buttons.push(btn(category(key), "home:" + key + ":0"));
+  }
+  return [text, chunks(buttons), { entities }];
+}
 export function nudgeSlot(settings, date) {
   const { day, minute } = local(date, settings.timezone);
   const minutes = (t) => Number(t.slice(0, 2)) * 60 + Number(t.slice(3));
@@ -69,6 +128,19 @@ export function nudgeSlot(settings, date) {
   };
 }
 export function createBot(service, env, call) {
+  const appUrl = (env.PUBLIC_BASE_URL || "http://localhost:8080").replace(
+    /\/$/,
+    "",
+  );
+  const launch = appUrl.startsWith("https://")
+    ? { text: "Open Noggin", web_app: { url: appUrl } }
+    : null;
+  async function setMenu() {
+    if (launch)
+      await call("setChatMenuButton", {
+        menu_button: { type: "web_app", ...launch },
+      });
+  }
   const send = (id, text, keyboard = [], extra = {}) =>
     call("sendMessage", {
       chat_id: id,
@@ -154,13 +226,14 @@ export function createBot(service, env, call) {
       ],
     ];
   }
-  const edit = (id, mid, text, rows) =>
+  const edit = (id, mid, text, rows, extra = {}) =>
     call("editMessageText", {
       chat_id: id,
       message_id: mid,
       text: text.slice(0, 4096),
       reply_markup: { inline_keyboard: rows },
       link_preview_options: { is_disabled: true },
+      ...extra,
     });
   async function show(s, id, type, mid, page = 0, token) {
     const card =
@@ -190,7 +263,65 @@ export function createBot(service, env, call) {
       signature: signature(card),
     });
   }
-  async function refresh(id) {
+  const pin = (id, mid) =>
+    call("pinChatMessage", {
+      chat_id: id,
+      message_id: mid,
+      disable_notification: true,
+    });
+  async function updateHome(id, { kind, page, repin } = {}) {
+    if (id.startsWith("dev-") || service.user(id)?.status !== "approved")
+      return;
+    const s = service.scoped(id);
+    const card = homeCard(await s.items(), kind, page);
+    if (launch) card[1].push([launch]);
+    const hash = signature(card);
+    const live = s.bot("home");
+    if (live?.mid) {
+      try {
+        if (live.signature !== hash) {
+          await edit(id, live.mid, ...card);
+          s.bot("home", { mid: live.mid, signature: hash });
+        }
+        // An explicit /home can restore a lost pin even with no new captures.
+        if (repin) await pin(id, live.mid);
+        return;
+      } catch (err) {
+        // Permission, network and rate limit errors must never duplicate a card.
+        if (
+          !/message.*not found|message.*(?:can't|cannot|can’t) be edited|message_id_invalid/i.test(
+            err.message,
+          )
+        )
+          return;
+      }
+    }
+    s.me();
+    const [text, rows, extra] = card;
+    const { message_id: mid } = await send(id, text, rows, {
+      ...extra,
+      disable_notification: true,
+    });
+    s.bot("home", { mid, signature: hash });
+    await pin(id, mid).catch(() => {});
+  }
+  // A startup sync, a button tap and a change event can race in the same chat.
+  const homes = new Map();
+  async function home(id, view) {
+    id = String(id);
+    const previous = homes.get(id) || Promise.resolve();
+    const job = previous.catch(() => {}).then(() => updateHome(id, view));
+    homes.set(id, job);
+    try {
+      await job;
+    } finally {
+      if (homes.get(id) === job) homes.delete(id);
+    }
+  }
+  async function syncHomes() {
+    for (const id of service.recipients()) await home(id).catch(() => {});
+  }
+  async function refreshCards(id) {
     if (service.user(id)?.status !== "approved") return;
     const s = service.scoped(id);
     for (const type of ["shop", "todo", "now"]) {
@@ -206,13 +337,20 @@ export function createBot(service, env, call) {
       }
     }
   }
+  async function refresh(id) {
+    await Promise.all([home(id), refreshCards(id)]);
+  }
   const debounce = new Map();
   service.events.on("change", (id) => {
+    id = String(id);
     if (id.startsWith("dev-")) return;
     clearTimeout(debounce.get(id));
     debounce.set(
       id,
-      setTimeout(() => refresh(id).catch(() => {}), 650).unref(),
+      setTimeout(() => {
+        debounce.delete(id);
+        refresh(id).catch(() => {});
+      }, 1200).unref(),
     );
   });
   async function handle(update) {
@@ -332,7 +470,7 @@ export function createBot(service, env, call) {
           .slice(page * 8, page * 8 + 8)
           .map((x) => [
             btn(
-              emoji[kinds.indexOf(x.kind)] + " " + x.title.slice(0, 50),
+              categories[x.kind][1] + " " + x.title.slice(0, 50),
               "open:" + x.id,
             ),
           ]);
@@ -352,6 +490,13 @@ export function createBot(service, env, call) {
         s.bot("search" + (mid || r.message_id), query);
       }
       const op = action || cmd;
+      if (op === "home")
+        return await home(id, {
+          kind: a,
+          page: Number.parseInt(b, 10) || 0,
+          repin: !cb,
+        });
+      if (op === "start") await home(id).catch(() => {});
       if (op === "start" && arg === "login")
         return await reply("Ready to open Noggin?", [
           [btn("Get my sign-in link", "login")],
@@ -366,13 +511,12 @@ export function createBot(service, env, call) {
       }
       if (op === "login") {
         s.bot("intro", false);
-        const url =
-          (env.PUBLIC_BASE_URL || "http://localhost:8080").replace(/\/$/, "") +
-          "/auth/magic?token=" +
-          service.issue(id, "magic");
+        const url = appUrl + "/auth/magic?token=" + service.issue(id, "magic");
+        const rows = [[{ text: "Open in browser ↗", url }]];
+        if (launch) rows.unshift([launch]);
         return await say(
-          "🌱 Your private Noggin link works once for 15 minutes. Please keep it to yourself.",
-          [[{ text: "Open Noggin ↗", url }]],
+          "🌱 Your private browser link works once for 15 minutes. Please keep it to yourself.",
+          rows,
         );
       }
       if (op === "help") return await reply(help, menu);
@@ -391,7 +535,10 @@ export function createBot(service, env, call) {
       }
       if (["approve", "block"].includes(action)) {
         service.moderate(id, a, action === "approve" ? "approved" : "blocked");
-        if (action === "approve") await send(a, ...startCard);
+        if (action === "approve") {
+          await send(a, ...startCard);
+          await home(a).catch(() => {});
+        }
         return await reply(
           action === "approve" ? "Welcome sent 🌱" : "Access closed.",
           [[btn("Manage friends", "users")]],
@@ -454,8 +601,10 @@ export function createBot(service, env, call) {
               : "one thing to do."),
           { kind: a === "shop" ? "shopping" : "task" },
         );
-      if (action === "listpage") return await show(s, id, a, mid, +b);
+      if (action === "listpage" && ["shop", "todo"].includes(a))
+        return await show(s, id, a, mid, +b);
       if (["tick", "toggle", "clear"].includes(action)) {
+        if (action === "clear") ensure(["shop", "todo"].includes(a));
         const type =
           action === "clear" ? a : action === "tick" ? "shop" : "todo";
         const r =
@@ -633,7 +782,7 @@ export function createBot(service, env, call) {
       try {
         const s = service.scoped(id),
           slot = nudgeSlot(s.me().settings, date);
-        if (s.bot("now")) await refresh(id);
+        if (s.bot("now")) await refreshCards(id);
         if (!slot) continue;
         const last = s.bot("last"),
           snooze = s.bot("snooze");
@@ -657,7 +806,7 @@ export function createBot(service, env, call) {
       } catch {}
     }
   }
-  return { handle, tick, refresh };
+  return { handle, tick, refresh, syncHomes, setMenu };
 }
 export async function poll(service, env) {
   const token = env.TELEGRAM_BOT_TOKEN;
@@ -701,11 +850,15 @@ export async function poll(service, env) {
         r.description?.includes("not modified")
       )
         return true;
-      throw Error();
+      throw Error(r.description);
     }
     return r.result;
   }
   const bot = createBot(service, env, call);
+  void bot
+    .setMenu()
+    .catch(() => console.warn("Could not set the Telegram menu button."));
+  void bot.syncHomes().catch(() => {});
   setInterval(() => bot.tick().catch(() => {}), 60000);
   let offset = 0,
     registered = false;

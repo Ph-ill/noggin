@@ -9,3 +9,5 @@
 !client/**
 !server/
 !server/**
+!shared/
+!shared/**

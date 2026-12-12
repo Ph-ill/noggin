@@ -1,0 +1,22 @@
+name: Bug report
+description: Something in Noggin isn't working
+labels: [bug]
+body:
+  - type: dropdown
+    id: area
+    attributes:
+      label: Where did it happen?
+      options: [Web app, Telegram bot, Telegram Mini App, Self-hosting / Docker]
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What did you expect, and what happened instead? Please don't include personal captures, tokens or passwords.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
