@@ -13,6 +13,7 @@ process.env.PLAYWRIGHT_BROWSERS_PATH ||= resolve(".pw-browsers");
 const { chromium } = await import("playwright");
 const dir = "screenshots-review";
 const miniAppOnly = process.argv.includes("--miniapp");
+const archiveOnly = process.argv.includes("--autoarchive");
 const categoriesOnly = process.argv.includes("--categories");
 const artifactsOnly = process.argv.includes("--artifacts");
 const homeOnly = process.argv.includes("--home");
@@ -35,8 +36,11 @@ const thumb = await sharp(
   .png()
   .toBuffer();
 const created = Date.now() - 8 * 3600000;
+const day = 86400000;
+let reviewTime = Date.now();
 const service = createService(env, {
-  created: (i) => created + 25 * 60000 * i,
+  ...(archiveOnly && { now: () => reviewTime }),
+  created: (i) => (archiveOnly ? reviewTime : created + 25 * 60000 * i),
   preview: async (url) =>
     url.includes("youtu")
       ? {
@@ -55,6 +59,86 @@ const server = createApp(service, env).listen(0, "127.0.0.1");
 await once(server, "listening");
 const base = "http://127.0.0.1:" + server.address().port;
 let browser;
+async function seedArchive(s) {
+  const today = Date.now();
+  const seed = async (kind, body) => (await s.capture({ kind, body })).item;
+  reviewTime = today - 35 * day;
+  await seed("link", "https://example.org/slow");
+  const task = await seed("task", "Return library books");
+  await s.patch(task.id, { action: "done" });
+  reviewTime = today - 11 * day;
+  const note = await seed("note", "Ideas for the balcony");
+  await s.patch(note.id, { archived: true });
+  reviewTime = today - 10 * day;
+  await seed(
+    "recipe",
+    "Lemony basil pasta\nIngredients:\n200g pasta\n1 lemon\nSteps:\nMix.",
+  );
+  await seed("note", "A walk by the river");
+  reviewTime = today - 4 * day;
+  s.settings({ autoArchive: 28 });
+  reviewTime = today - 2 * day;
+  const poll = await s.createArtifact({
+    type: "poll",
+    title: "Friday dinner?",
+    items: "Tacos, Curry",
+  });
+  await s.patch(poll.item.id, { archived: true });
+  await seed("note", "A new little thing");
+  reviewTime = today;
+}
+async function archiveReview(page, shot, s, send) {
+  const prefix = send ? "autoarchive-miniapp-" : "autoarchive-";
+  const click = (name) =>
+    page.getByRole("button", { name, exact: true }).click();
+  if (!send) await page.goto(base + "/?review=1#now");
+  await click("Settings");
+  const age = page.getByLabel("Auto-archive", { exact: true });
+  await age.selectOption("7");
+  await page.getByText("Archived 2 older items.").waitFor();
+  await shot(prefix + "settings", null, ".archive-notice");
+  await page.getByText("View archive").click();
+  await shot(prefix + "archive", null, ".archived-row");
+  assert.equal(await page.locator(".archived-row").count(), 6);
+  const bottom = await page.locator(".archived-row").last().boundingBox();
+  const nav = await page.locator("nav").boundingBox();
+  assert.ok(bottom.y + bottom.height < nav.y);
+  if (send) await send("back_button_pressed");
+  else await page.locator("header .back").click();
+  await age.selectOption("3");
+  await page.getByText("Archived 0 older items.").waitFor();
+  await click("Inbox");
+  await click("Archived 6");
+  await click("Restore Friday dinner?");
+  await page.getByText("Friday dinner?").waitFor({ state: "detached" });
+  await click("Find");
+  await page.getByRole("searchbox").fill("balcony");
+  await page.locator(".archive-chip").waitFor();
+  await click("Restore Ideas for the balcony");
+  await page.locator(".archive-chip").waitFor({ state: "detached" });
+  await click("Inbox");
+  await click("Archived 4");
+  await click("Restore all");
+  await page.getByText("Restore all auto-archived (4)").waitFor();
+  await click("Cancel");
+  assert.equal(s.archive().length, 4);
+  await click("Restore all");
+  await page.locator("dialog .primary").click();
+  await page.locator(".empty").waitFor();
+  assert.equal(s.archive().length, 0);
+  // Exercise a fresh batch and one-tap Undo after the visual review.
+  await page.getByLabel("Inbox", { exact: true }).click();
+  await click("Settings");
+  await age.selectOption("never");
+  await page.waitForFunction(
+    () =>
+      document.querySelector(".auto-archive select:enabled")?.value === "never",
+  );
+  await age.selectOption("1");
+  await page.locator(".archive-notice button").click();
+  await page.locator(".archive-notice").waitFor({ state: "detached" });
+  assert.equal(s.archive().length, 0);
+}
 async function artifactReview(page, colorScheme, shot, s, fragment) {
   const seed = async (artifact) => (await s.createArtifact({ artifact })).item;
   const poll = await seed({
@@ -269,6 +353,7 @@ async function miniAppReview(page, colorScheme, shot) {
       .evaluate((el) => getComputedStyle(el).paddingBottom),
     "30px",
   );
+  if (archiveOnly) return archiveReview(page, shot, s, send);
   await shot("miniapp", null, ".focus");
   await page.getByRole("button", { name: "Settings" }).click();
   await page.locator(".manage-link").click();
@@ -482,6 +567,14 @@ function tone() {
   return data;
 }
 try {
+  if (archiveOnly) {
+    for (const [i, name] of ["light", "dark"].entries()) {
+      const id = miniAppOnly
+        ? i + 1
+        : service.register("dev-" + name, name, true).id;
+      await seedArchive(service.scoped(id));
+    }
+  }
   browser = await chromium.launch({ headless: true });
   await Promise.all(
     ["light", "dark"].map(async (colorScheme) => {
@@ -506,7 +599,7 @@ try {
         await page.screenshot({
           path: dir + "/" + name + "-" + colorScheme + ".png",
           scale:
-            ((homeOnly || miniAppOnly) && !artifactsOnly) ||
+            ((homeOnly || miniAppOnly) && !artifactsOnly && !archiveOnly) ||
             name.startsWith("categories-")
               ? "css"
               : "device",
@@ -520,7 +613,7 @@ try {
         await context.close();
         return;
       }
-      if (!homeOnly && !categoriesOnly && !artifactsOnly)
+      if (!homeOnly && !categoriesOnly && !artifactsOnly && !archiveOnly)
         await shot("login", null, ".login");
       const u = await (
         await context.request.post(base + "/api/v1/dev/login", {
@@ -528,8 +621,9 @@ try {
         })
       ).json();
       const s = service.scoped(u.id);
-      if (categoriesOnly || artifactsOnly) {
-        if (categoriesOnly) await categoryReview(page, s, shot);
+      if (categoriesOnly || artifactsOnly || archiveOnly) {
+        if (archiveOnly) await archiveReview(page, shot, s);
+        else if (categoriesOnly) await categoryReview(page, s, shot);
         else await artifactReview(page, colorScheme, shot, s);
         assert.deepEqual(errors, []);
         await context.close();

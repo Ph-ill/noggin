@@ -29,3 +29,12 @@ Reviewed the [artifact screens](../screenshots-review/) in light and dark at 390
 3. The routine footer was just visible behind the bottom bar. A smaller ring and tighter controls fit the next step and all three footer actions above it. Rechecked both themes, deep linking, pause, undo, field editing and plain-text rendering.
 
 The review used Chromium with in-memory requests and DOM input events because the sandbox blocks local listeners. Telegram and haptic events were simulated. The API tests exercise the live event stream separately.
+
+## Auto-archive
+
+Reviewed [Settings and Archive](../screenshots-review/) at 390 × 844 and 2× in both themes, with and without the simulated Telegram bridge.
+
+1. The separate automatic restore button slipped behind the navigation. Moved that choice into the Restore all confirmation and tightened the Archive heading and row gaps.
+2. All six captures fit, but Telegram’s safe area still cut through the first nudge control in Settings. Reduced section margins and checked again. The helper, count, Undo and first nudge row now fit without shrinking tap targets.
+
+Exercised both entry points, Telegram Back, batch Undo, individual restore, Find and confirmed Restore all. Chromium used in-memory requests because local listeners were unavailable. The integration tests checked SSE separately.

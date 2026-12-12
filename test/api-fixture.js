@@ -5,13 +5,13 @@ import { once } from "node:events";
 import { createService } from "../server/service.js";
 import { createApp } from "../server/http.js";
 
-export async function setup(t, extra = {}) {
+export async function setup(t, extra = {}, options) {
   const env = {
     DATA_DIR: mkdtempSync(tmpdir() + "/noggin"),
     ADMIN_TELEGRAM_IDS: "1,2",
     ...extra,
   };
-  const service = createService(env);
+  const service = createService(env, options);
   const app = createApp(service, env);
   const server = app.listen(0, "127.0.0.1");
   await once(server, "listening");

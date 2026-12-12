@@ -1,3 +1,10 @@
+import {
+  ageLabel,
+  archiveAges,
+  archiveHint,
+  archiveNote,
+  sweepNotice,
+} from "../shared/archive.js";
 import { artifactBot } from "./artifact-bot.js";
 import { captureKinds, local } from "./parse.js";
 import { ensure } from "./service.js";
@@ -29,11 +36,12 @@ const commands = {
   artifact: "Make a list, tracker, poll or more",
   find: "Search your captures",
   recent: "Open your inbox",
+  archive: "Browse and restore archived items",
   categories: "Arrange your categories",
   newcategory: "Add a category",
   move: "Move a capture",
   login: "Open the app",
-  settings: "Theme and gentle nudges",
+  settings: "Theme, nudges and auto-archive",
   help: "How to use Noggin",
   users: "Manage friends (admins)",
 };
@@ -52,7 +60,7 @@ const menu = [
   [btn("Open Noggin ↗", "login")],
 ];
 const help =
-  "Send anything to save it. Try “milk, bread and eggs” or “call Sam”. Ask “Sam’s number” or “what should I do now?”\n\nSee your latest captures by category with /home. Reply to a saved note to edit it. Tap Move to give it a new home. Arrange your categories with /categories.\n\n🧩 Try /make (or /artifact), or send “make a packing list for the beach and pin it”. Reply to the artifact to change it.";
+  "Send anything to save it. Try “milk, bread and eggs” or “call Sam”. Ask “Sam’s number” or “what should I do now?”\n\nSee your latest captures by category with /home. Reply to a saved note to edit it. Tap Move to give it a new home. Arrange your categories with /categories. Choose Auto-archive in /settings and bring things back with /archive.\n\n🧩 Try /make (or /artifact), or send “make a packing list for the beach and pin it”. Reply to the artifact to change it.";
 const controls = (id) => [
   [
     btn("✓ Done", "done:" + id),
@@ -72,6 +80,31 @@ function shortTitle(item) {
         .join("")
         .replace(/[,\s]+$/, "") + "…"
     : title;
+}
+function archiveCard(items, page = 0, notice = "") {
+  const pages = Math.ceil(items.length / 6);
+  page = Math.max(0, Math.min(page, pages - 1));
+  const rows = [];
+  let text =
+    "📦 Archive" +
+    (pages ? " · " + (page + 1) + " of " + pages : "") +
+    (notice ? "\n" + notice : "");
+  if (!items.length)
+    return [text + "\nYour archive is empty.", [[btn("Settings", "settings")]]];
+  for (const x of items.slice(page * 6, page * 6 + 6)) {
+    const title = categories[x.kind][1] + " " + shortTitle(x);
+    text += "\n\n" + title + "\n" + archiveNote(x);
+    rows.push([btn("Restore · " + title, "restore:" + x.id + ":" + page)]);
+  }
+  if (pages > 1)
+    rows.push([
+      ...(page ? [btn("← Newer", "archpage:" + (page - 1))] : []),
+      ...(page + 1 < pages ? [btn("Older →", "archpage:" + (page + 1))] : []),
+    ]);
+  rows.push([btn("Restore all", "restoreAsk:all:" + page)]);
+  if (items.some((x) => x.archivedBy === "auto"))
+    rows.push([btn("Restore all auto-archived", "restoreAsk:auto:" + page)]);
+  return [text, rows];
 }
 export function homeCard(items, kind, page = 0, tree = defaults) {
   const { all, groups } = inbox(items, tree);
@@ -419,7 +452,8 @@ export function createBot(service, env, call) {
     await Promise.all([home(id), refreshCards(id)]);
   }
   const debounce = new Map();
-  service.events.on("change", (id) => {
+  service.events.on("change", (id, source) => {
+    if (source === "settings") return;
     id = String(id);
     if (id.startsWith("dev-")) return;
     clearTimeout(debounce.get(id));
@@ -473,6 +507,18 @@ export function createBot(service, env, call) {
               : "This account isn’t connected. Please ask an admin.",
         );
       const s = service.scoped(id);
+      if (m.pinned_message) {
+        const pinned = m.pinned_message.message_id;
+        const key = s.bot("reply" + pinned)?.artifact;
+        if (key) {
+          const live = s.bot("artifact:" + key);
+          if (live?.mid === pinned && !live.pinned) {
+            s.bot("artifact:" + key, { ...live, pinned: true });
+            await s.patch(key, { pinned: true });
+          }
+        }
+        return;
+      }
       const cmd = raw.match(/^\/(\w+)(?:@\w+)?\b/i)?.[1]?.toLowerCase();
       const arg = raw.replace(/^\/\S+\s*/, "");
       const prompt =
@@ -541,6 +587,7 @@ export function createBot(service, env, call) {
           category.emoji +
             " " +
             path +
+            (x.archived ? " · 📦 Archived" : "") +
             (heading ? " · " + heading : "") +
             "\n\n" +
             (text + preview).slice(0, 3900),
@@ -556,9 +603,15 @@ export function createBot(service, env, call) {
           .slice(page * 8, page * 8 + 8)
           .map((x) => [
             btn(
-              locationOf(tree, x).category.emoji + " " + x.title.slice(0, 50),
+              (x.archived ? "📦 " : "") +
+                locationOf(tree, x).category.emoji +
+                " " +
+                shortTitle(x),
               "open:" + x.id,
             ),
+            ...(x.archived
+              ? [btn("Restore", "restoreFound:" + x.id + ":" + page)]
+              : []),
           ]);
         const nav = [];
         if (page) nav.push(btn("←", "page:" + (page - 1)));
@@ -671,6 +724,40 @@ export function createBot(service, env, call) {
           [[btn("Manage friends", "users")]],
         );
       }
+      if (cmd === "archive" || action === "archpage")
+        return await reply(...archiveCard(s.archive(), Number(a) || 0));
+      if (action === "restore" || action === "restoreFound") {
+        await s.patch(a, { archived: false });
+        if (action === "restoreFound")
+          return await results(s.bot("search" + mid) || "", Number(b) || 0);
+        return await reply(
+          ...archiveCard(s.archive(), Number(b) || 0, "Restored 🌱"),
+        );
+      }
+      if (action === "restoreAsk") {
+        const auto = a === "auto";
+        return await reply(
+          auto
+            ? "Restore all auto-archived items? Things you archived yourself will stay here."
+            : "Restore everything in Archive, including things you archived yourself and cleared lists?",
+          [
+            [
+              btn("Cancel", "archpage:" + b),
+              btn("Restore all", "restoreAll:" + a),
+            ],
+          ],
+        );
+      }
+      if (action === "restoreAll") {
+        const { count } = s.restoreArchive({ scope: a });
+        return await reply(
+          ...archiveCard(
+            s.archive(),
+            0,
+            "Restored " + count + (count === 1 ? " item." : " items."),
+          ),
+        );
+      }
       if (action === "tz" || action === "quiet")
         return await ask(
           action === "tz"
@@ -678,10 +765,34 @@ export function createBot(service, env, call) {
             : "Reply with quiet hours, e.g. 21:00 08:00.",
           { setting: action },
         );
-      if (op === "settings" || action === "set" || prompt?.setting) {
-        let g = u.settings;
-        if (action === "set")
-          g = s.settings({ [a]: a === "nudges" ? Number(b) : b }).settings;
+      if (
+        op === "settings" ||
+        action === "set" ||
+        action === "undoArchive" ||
+        prompt?.setting
+      ) {
+        let g = u.settings,
+          notice = "",
+          batch;
+        if (action === "set") {
+          const choice =
+            a === "autoArchive"
+              ? archiveAges.find((age) => String(age) === b)
+              : a === "nudges"
+                ? Number(b)
+                : b;
+          ensure(choice !== undefined);
+          const updated = s.settings({ [a]: choice });
+          g = updated.settings;
+          if (updated.sweep) {
+            notice = sweepNotice(updated.sweep.count);
+            batch = updated.sweep.batchId;
+          }
+        }
+        if (action === "undoArchive") {
+          s.restoreArchive({ scope: "batch", batchId: a });
+          notice = "Restored 🌱";
+        }
         if (prompt?.setting)
           g = s.settings(
             prompt.setting === "tz"
@@ -701,14 +812,29 @@ export function createBot(service, env, call) {
             " – " +
             g.quietEnd +
             "\n" +
-            g.timezone,
+            g.timezone +
+            "\n\n📦 Auto-archive · " +
+            ageLabel(g.autoArchive) +
+            "\n" +
+            archiveHint +
+            (notice ? "\n\n" + notice : ""),
           [
+            ...(batch ? [[btn("↶ Undo", "undoArchive:" + batch)]] : []),
+            ...chunks(
+              archiveAges.map((age) =>
+                btn(
+                  (age === g.autoArchive ? "✓ " : "") + ageLabel(age),
+                  "set:autoArchive:" + age,
+                ),
+              ),
+              3,
+            ),
             ["system", "light", "dark"].map((x) => btn(x, "set:theme:" + x)),
             [0, 1, 3, 5].map((x) =>
               btn(x ? x + "/day" : "Off", "set:nudges:" + x),
             ),
             [btn("Quiet hours", "quiet"), btn("Timezone", "tz")],
-            [btn("Categories", "cat")],
+            [btn("Categories", "cat"), btn("📦 Archive", "archpage:0")],
             [btn("Open app", "login")],
           ],
         );

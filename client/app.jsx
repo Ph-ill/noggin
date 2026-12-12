@@ -62,6 +62,14 @@ import {
   CategoryEditor,
   MovePicker,
 } from "./categories";
+import {
+  ageLabel,
+  archiveAges,
+  archiveHint,
+  archiveNote,
+  archivedItems,
+  sweepNotice,
+} from "../shared/archive.js";
 import { inbox, locationOf } from "../shared/inbox.js";
 import {
   inTelegram,
@@ -112,6 +120,7 @@ function go(path) {
 function parentView(path) {
   const [page, id, ...parent] = path.split("/");
   if (page === "item") return parent.join("/") || "inbox";
+  if (page === "archive") return [id, ...parent].join("/") || "inbox";
   if (page === "categories") return [id, ...parent].join("/") || "settings";
   if (page === "settings") return [id, ...parent].join("/") || "now";
   if (page === "pile") return "now";
@@ -192,7 +201,7 @@ function App() {
       const me = await api("me");
       if (inTelegram && me.id !== telegramId.current) throw Error();
       const [all, folders] = await Promise.all([
-        api("items"),
+        api("items?includeArchived=true"),
         api("categories"),
       ]);
       if (generation.current === n) {
@@ -347,7 +356,7 @@ function App() {
   const active =
     page === "todo" || page === "shopping"
       ? "lists"
-      : page === "item"
+      : page === "item" || page === "archive"
         ? "inbox"
         : page === "pile"
           ? "now"
@@ -358,6 +367,8 @@ function App() {
         <main key={page} className={page}>
           {page === "now" ? (
             <Now />
+          ) : page === "archive" || path === "inbox/archived" ? (
+            <ArchivePage />
           ) : page === "inbox" ? (
             <InboxPage category={id} subcategory={path.split("/")[2]} />
           ) : page === "categories" ? (
@@ -402,7 +413,9 @@ function App() {
         </nav>
         {sheet && (
           <Sheet>
-            {sheet.artifactLocation || sheet.artifactEdit ? (
+            {sheet === "restore" ? (
+              <RestoreAll />
+            ) : sheet.artifactLocation || sheet.artifactEdit ? (
               <ArtifactEditor
                 id={sheet.artifactEdit}
                 location={sheet.artifactLocation}
@@ -423,11 +436,12 @@ function App() {
             ) : (
               <Kinds item={items.find((x) => x.id === sheet)} />
             )}
-            {(sheet.edit || sheet.move) && toast?.error && (
-              <p className="dialog-error" role="alert">
-                {toast.message}
-              </p>
-            )}
+            {(sheet.edit || sheet.move || sheet === "restore") &&
+              toast?.error && (
+                <p className="dialog-error" role="alert">
+                  {toast.message}
+                </p>
+              )}
           </Sheet>
         )}
         {toast && !sheet && (
@@ -930,7 +944,15 @@ function InboxPage({ category, subcategory }) {
               ref={key === filter ? selected : null}
               className={color}
               aria-pressed={key === filter}
-              onClick={() => go(key === "all" ? "inbox" : "inbox/" + key)}
+              onClick={() =>
+                go(
+                  key === "archived"
+                    ? "archive/inbox"
+                    : key === "all"
+                      ? "inbox"
+                      : "inbox/" + key,
+                )
+              }
             >
               {folder ? (
                 <i aria-hidden="true" style={{ "--accent": folder.color }}>
@@ -969,6 +991,110 @@ function InboxPage({ category, subcategory }) {
         </Empty>
       )}
     </>
+  );
+}
+function ArchivedRow({ x, result = false }) {
+  const { path, patch } = useApp();
+  return (
+    <div className="card row archived-row">
+      <button
+        className="archived-detail"
+        onClick={() => go("item/" + x.id + "/" + path)}
+      >
+        <Badge item={x} />
+        <span className="fill">
+          <strong>{x.title}</strong>
+          {result ? (
+            <small className="archive-chip">
+              <Archive size={14} />
+              Archived
+            </small>
+          ) : (
+            <small>{archiveNote(x)}</small>
+          )}
+        </span>
+      </button>
+      <button
+        className="restore"
+        aria-label={"Restore " + x.title}
+        onClick={() => patch(x, { archived: false }, "Restored")}
+      >
+        Restore
+      </button>
+    </div>
+  );
+}
+function ArchivePage() {
+  const { items, path, open } = useApp();
+  const archived = archivedItems(items);
+  const back = parentView(path);
+  return (
+    <>
+      <Top
+        back={back}
+        label={back.startsWith("settings") ? "Settings" : "Inbox"}
+      />
+      <Title mode="book">Archive</Title>
+      {archived.length ? (
+        <>
+          <div className="sectionhead">
+            <h3>
+              {archived.length} {archived.length === 1 ? "item" : "items"}
+            </h3>
+            <button className="accent" onClick={() => open("restore")}>
+              <Undo2 size={17} /> Restore all
+            </button>
+          </div>
+          <div className="stack">
+            {archived.map((x) => (
+              <ArchivedRow key={x.id} x={x} />
+            ))}
+          </div>
+        </>
+      ) : (
+        <Empty>Things you archive will be here whenever you want them.</Empty>
+      )}
+    </>
+  );
+}
+function RestoreAll() {
+  const { items, run, close } = useApp();
+  const [busy, saving] = state(false);
+  const auto = items.filter(
+    (x) => x.archived && x.archivedBy === "auto",
+  ).length;
+  async function restore(scope) {
+    saving(true);
+    if (await run("archive/restore", "POST", { scope }, "Restored")) close();
+    else saving(false);
+  }
+  return (
+    <div className="restore-confirm">
+      <h2>Restore all?</h2>
+      <p>
+        Everything in Archive will go back to its place, including things you
+        archived yourself and cleared lists.
+      </p>
+      <button
+        className="primary"
+        disabled={busy}
+        onClick={() => restore("all")}
+      >
+        Restore all
+      </button>
+      {auto > 0 && (
+        <button
+          className="soft full"
+          disabled={busy}
+          onClick={() => restore("auto")}
+        >
+          Restore all auto-archived ({auto})
+        </button>
+      )}
+      <button className="full" onClick={close}>
+        Cancel
+      </button>
+    </div>
   );
 }
 function Find() {
@@ -1017,9 +1143,13 @@ function Find() {
             <p>{error}</p>
           ) : results.length ? (
             <div className="stack">
-              {results.map((x) => (
-                <Card x={x} key={x.id} />
-              ))}
+              {results.map((x) =>
+                x.archived ? (
+                  <ArchivedRow x={x} key={x.id} result />
+                ) : (
+                  <Card x={x} key={x.id} />
+                ),
+              )}
             </div>
           ) : (
             <Empty>Try another word or two.</Empty>
@@ -1733,6 +1863,79 @@ function Detail({ x }) {
     </>
   );
 }
+function AutoArchive() {
+  const { user, items, run, path } = useApp();
+  const age = user.settings.autoArchive;
+  const count = items.filter((x) => x.archived).length;
+  const [notice, report] = state(null);
+  const [busy, saving] = state(false);
+  async function change(e) {
+    saving(true);
+    const autoArchive = archiveAges.find(
+      (age) => String(age) === e.target.value,
+    );
+    const result = await run("me", "PATCH", { autoArchive });
+    if (result) report(result.sweep);
+    saving(false);
+  }
+  async function undoBatch() {
+    saving(true);
+    if (
+      await run(
+        "archive/restore",
+        "POST",
+        { scope: "batch", batchId: notice.batchId },
+        "Restored",
+      )
+    )
+      report(null);
+    saving(false);
+  }
+  return (
+    <>
+      <h3>Auto-archive</h3>
+      <section className="card rows auto-archive">
+        <label>
+          <Clock3 size={20} />
+          {age === "never" ? "Archive older items" : "If untouched for"}
+          <select
+            aria-label="Auto-archive"
+            aria-describedby="archive-hint"
+            value={age}
+            disabled={busy}
+            onChange={change}
+          >
+            {archiveAges.map((n) => (
+              <option key={n} value={n}>
+                {ageLabel(n)}
+              </option>
+            ))}
+          </select>
+        </label>
+        <p id="archive-hint">
+          {archiveHint} Unfinished lists and running routines stay too.
+        </p>
+        {notice && (
+          <div className="archive-notice" role="status">
+            {sweepNotice(notice.count)}
+            {notice.batchId && (
+              <button disabled={busy} onClick={undoBatch}>
+                <Undo2 size={17} />
+                Undo
+              </button>
+            )}
+          </div>
+        )}
+        <button onClick={() => go("archive/" + path)}>
+          <Archive size={20} />
+          <span className="fill">View archive</span>
+          <span className="count">{count}</span>
+          <ChevronRight size={19} />
+        </button>
+      </section>
+    </>
+  );
+}
 function Preferences() {
   const { user, run, path } = useApp();
   const g = user.settings;
@@ -1772,6 +1975,7 @@ function Preferences() {
         </span>
         <ChevronRight />
       </button>
+      <AutoArchive />
       <h3>Gentle nudges</h3>
       <section className="card rows prefs">
         <div>

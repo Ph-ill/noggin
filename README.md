@@ -38,6 +38,16 @@ Open [the local demo](http://localhost:8080/?dev=1). It starts empty. Try “Cal
 - **Lists** includes shopping and to-do checklists. Recipes can send all ingredients to shopping. Clearing checked tasks archives them. Clearing groceries removes checked entries and archives fully checked captures. Changes offer temporary undo.
 - **Settings** controls appearance, Telegram nudges, local quiet hours and timezone. Nudges default to off. For 1, 3 or 5 nudges, Noggin divides the awake interval into equal windows. Snooze requests a reminder in 30 minutes, deferred during quiet hours. Equal quiet times mean no quiet interval.
 
+### Auto-archive
+
+In **Settings → Auto-archive** or Telegram `/settings`, choose **Never** (the default), **1, 3, 7, 14 or 28 days**. Noggin quietly moves older items out of your Inbox, Home and lists. Everything stays saved and searchable. **Find** and `/find` mark archived results and offer **Restore**.
+
+Choosing a new age checks your items straight away. You’ll see how many moved, even if it’s zero. Tap **Undo** to bring back just that batch and keep the setting. Noggin checks again at startup and every 30 minutes, counting from the last change or the original capture if you haven’t changed it. **Never** stops future checks.
+
+Unfinished tasks, unticked shopping and pinned things are never archived. A shopping capture stays together until every entry is ticked. Checklists and packing lists with unticked entries, running routines and artifacts pinned in Telegram stay put too. Use **Unpin** on the live artifact to release its pin.
+
+Open **View archive** in Settings, **Archived** in Inbox or `/archive` in Telegram. Restore one item or confirm **Restore all** to bring back everything, including manual archives and captures archived by **Clear ticked**. Choose **Restore all auto-archived** to leave those alone. Restored items keep their categories, ticks, progress and pins. Their age starts over. Older archives from before this feature count as manual.
+
 ### Make an artifact
 
 Open **Inbox → Artifacts → New artifact** or send `/make` (also `/artifact`) to pick a type. Give it a title and optional items separated by commas or new lines. Try `/make Moving house: boxes, book van, change address` for a checklist. For a routine, try “Morning: stretch 2 min, breathe 30 sec”. These work without an AI key.
@@ -87,7 +97,7 @@ Back up the stopped service’s data volume before upgrading. Startup creates `c
 5. Each admin should message the bot with `/start` first so Telegram can deliver approval requests. Admin IDs are automatically approved. Friends send `/start` in a private chat. Admins can approve or decline from the notification and manage access later with `/users`. Blocking revokes sessions. Removing an admin ID removes the role on restart. Use `/users` to block the account if needed.
 6. With an HTTPS `PUBLIC_BASE_URL` (production uses `https://noggin.coolphill.com`), startup sets the default private-chat menu button and refreshes pinned Home cards. The Mini App opens at this origin. The browser button in `/login` carries a separate single-use, 15-minute magic link. Open it in the browser that will use Noggin. If a browser or installed PWA uses separate cookies, request a fresh link for it. On iOS, use Safari’s Add to Home Screen. On Android, use Chrome’s Install option.
 
-Send messages directly or use `/start`, `/home`, `/now`, `/list`, `/shop`, `/todo`, `/make`, `/artifact`, `/find`, `/recent`, `/categories`, `/newcategory`, `/move`, `/login`, `/settings`, `/help`. Telegram list cards update in place. Send `/shop` again to bring a list back to the bottom.
+Send messages directly or use `/start`, `/home`, `/now`, `/list`, `/shop`, `/todo`, `/make`, `/artifact`, `/find`, `/recent`, `/archive`, `/categories`, `/newcategory`, `/move`, `/login`, `/settings`, `/help`. Telegram list cards update in place. Send `/shop` again to bring a list back to the bottom.
 
 ## Telegram Mini App
 
@@ -149,6 +159,8 @@ Run `npm run screenshots -- --categories` to exercise category management, filte
 Run `npm run screenshots -- --home` to check Inbox ordering and category filtering, then save 390 × 844 Inbox screenshots and Telegram Home mockups at 1× scale.
 
 Run `npm run screenshots -- --miniapp` to exercise the vendored SDK with a simulated Telegram bridge and signed demo launches. It checks auto-login, navigation, haptics, theme changes and viewport handling, then saves [light](screenshots-review/miniapp-light.png) and [dark](screenshots-review/miniapp-dark.png) previews at 390 × 844.
+
+Run `npm run screenshots -- --autoarchive` and `npm run screenshots -- --autoarchive --miniapp` to check Settings, batch Undo, Archive and restoring from Find. Both save light and dark `autoarchive-*.png` previews at 390 × 844 and 2×.
 
 Run `npm run screenshots -- --artifacts` and `npm run screenshots -- --artifacts --miniapp` for the [artifact list](screenshots-review/artifact-list-light.png), creation sheet and five detail views in both themes at 2×.
 
