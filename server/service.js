@@ -138,6 +138,7 @@ export function createService(env,options={}){
  if(image&&!file){file=await identify(image);if(file&&!file.audio)bytes=image;else file=undefined}
  }
  const item=make(body,fields,file)
+ if(options.created)item.created=options.created(rows().length)
  me()
  if(file)writeFileSync(join(uploads,file.id),bytes,{mode:0o600,flag:'wx'})
  return change(map=>{map.set(item.id,item);return item})
@@ -148,6 +149,7 @@ export function createService(env,options={}){
  const body=data.body??old.body
  check(body)
  const fresh=data.kind&&data.kind!==old.kind||data.body&&body!==old.body?make(body,await ai.classify(body,data.kind||old.kind),old.file):null
+ if(data.action==='stuck')ensure(old.kind==='task')
  const steps=data.action==='stuck'&&!old.tiny?await ai.steps(old.title):null
  return change(map=>{
  let x=found(map.get(key))
@@ -158,6 +160,7 @@ export function createService(env,options={}){
  map.set(key,x)
  }
  for(const k of ['pinned','archived','minutes'])if(data[k]!==undefined)x[k]=data[k]
+ if(data.minutes!==undefined)ensure(x.kind==='task')
  if(x.archived&&x.state==='now')x.state='next'
  if(data.entry){
  const e=found(x.entries?.find(e=>e.id===data.entry))
@@ -210,8 +213,8 @@ export function createService(env,options={}){
  },
  async items(query='',kind){
  const {timezone}=me().settings
- check(query)
  ensure(query.length<=500)
+ check(query)
  const parsed=query?await ai.search(query):{}
  me()
  const words=parsed.q?.match(/[\p{L}\p{N}]+/gu)?.slice(0,25)
@@ -229,8 +232,9 @@ export function createService(env,options={}){
  if(x.archived)continue
  if(kind==='todo'&&x.state==='done')x.archived=true
  if(kind==='shopping'&&x.kind==='shopping'){
+ const rowsBefore=x.entries
  x.entries=x.entries.filter(e=>!e.checked)
- if(!x.entries.length)x.archived=true
+ if(!x.entries.length){x.archived=true;x.entries=rowsBefore}
  }
  }})
  },

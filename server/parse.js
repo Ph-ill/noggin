@@ -18,7 +18,8 @@ function recipe(text){
  let parts=before.split(/\bingredients?\b\s*:?/i)
  const lines=parts[0].trim().split('\n')
  const title=(ingredients.test(lines[0])?'':lines.shift()).replace(/^recipe[: -]*/i,'').trim()||'Recipe'
- const items=(parts[1]||lines.join('\n')).trim().split(/[,;\n]+/).map(x=>x.replace(/^\s*[-•*]\s*/,'').trim()).filter(Boolean)
+ const source=(parts[1]||lines.join('\n')).trim()
+ const items=source.split(source.includes('\n')?/[;\n]+/:/[,;]+/).map(x=>x.replace(/^\s*[-•*]\s*/,'').trim()).filter(Boolean)
  const idx=after?-1:items.findIndex(x=>/^(?:\d+[.)]|mix |cook |heat |bake |boil |combine |add |stir |preheat )/i.test(x))
  const steps=(idx>=0?items.splice(idx).join('\n'):after).split(/\n|(?<=\.)\s+(?=\D)/).map(x=>x.replace(/^\s*\d+[.)]\s*/,'').trim()).filter(Boolean)
  return {title,ingredients:items,steps}

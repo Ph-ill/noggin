@@ -23,7 +23,7 @@ export function nudgeSlot(settings,date){
  return {day,index,due:offset===Math.min(30,Math.floor(span/settings.nudges/2))}
 }
 export function createBot(service,env,call){
- const send=(id,text,keyboard=[],extra={})=>call('sendMessage',{chat_id:id,text:text.slice(0,4096),reply_markup:{inline_keyboard:keyboard},link_preview_options:{is_disabled:true},...extra})
+ const send=(id,text,keyboard=[],extra={})=>call('sendMessage',{chat_id:id,text:extra.parse_mode?text:text.slice(0,4096),reply_markup:{inline_keyboard:keyboard},link_preview_options:{is_disabled:true},...extra})
  const notify=(ids,...args)=>Promise.allSettled(ids.map(id=>send(id,...args)))
  service.events.on('budget',()=>void notify(service.admins,'Noggin reached this month’s estimated AI budget. Local sorting is on.'))
  function listCard(s,type,page=0,token){
@@ -32,7 +32,7 @@ export function createBot(service,env,call){
  page=Math.max(0,Math.min(page,Math.ceil(items.length/10)-1))
  const rows=items.slice(page*10,page*10+10).map(x=>[
  btn((checked(x)?'☑ ':'◯ ')+(shop?x.text:x.title).slice(0,48),shop?'tick:'+x.item+':'+x.id+':'+page:'toggle:'+x.id+':'+page),
- btn('↗','open:'+(x.item||x.id))])
+ btn('↗','inspect:'+(x.item||x.id))])
  const more=p=>'listpage:'+type+':'+p
  if(items.length>10)rows.push([...(page?[btn('←',more(page-1))]:[]),...(page*10+10<items.length?[btn('→',more(page+1))]:[])])
  rows.push([btn('＋ Add','add:'+type),btn('Clear ticked','clear:'+type)],...undo(token))
@@ -50,10 +50,14 @@ export function createBot(service,env,call){
  async function show(s,id,type,mid,page=0,token){
  const card=type==='now'?nowCard(s,token):listCard(s,type,page,token)
  const old=s.bot(type)
- if(!mid&&old?.mid){
- try{await call('deleteMessage',{chat_id:id,message_id:old.mid})}catch{mid=old.mid}
+ if(old?.mid&&old.mid!==mid){
+ try{await call('deleteMessage',{chat_id:id,message_id:old.mid})}catch{mid||=old.mid}
  }
- const result=mid?await edit(id,mid,...card):await send(id,...card)
+ let result
+ if(mid){
+ try{result=await edit(id,mid,...card)}catch{mid=undefined}
+ }
+ if(!mid)result=await send(id,...card)
  s.bot(type,{mid:mid||result.message_id,page,token,expires:Date.now()+600000,signature:JSON.stringify(card)})
  }
  async function refresh(id){
@@ -79,7 +83,7 @@ export function createBot(service,env,call){
  async function handle(update){
  const cb=update.callback_query,m=cb?.message||update.message,from=cb?.from||m?.from
  if(!m||m.chat.type!=='private'||String(m.chat.id)!==String(from?.id)||from.is_bot)return
- const id=String(from.id),mid=cb?m.message_id:undefined
+ const id=String(from.id),mid=cb&&!cb.data.startsWith('inspect:')?m.message_id:undefined
  const say=(...args)=>send(id,...args)
  const reply=(...args)=>mid?edit(id,mid,...args):say(...args)
  const raw=(cb?'':m.text||m.caption||'').trim()
@@ -107,11 +111,12 @@ export function createBot(service,env,call){
  if(x.kind==='recipe')rows.push([btn('＋ Ingredients to shopping','ingredients:'+key)])
  if(x.url)rows.push([{text:'Open link ↗',url:x.url}])
  if(x.file)rows.push([btn(x.file.audio?'▶ Play voice note':'View image','file:'+key)])
- if(x.kind==='task')rows.push([btn('Focus now','nowtask:'+key),btn('Next','next:'+key),btn('Later','later:'+key)],...controls(key))
+ if(x.kind==='task')rows.push([btn('Focus now','nowtask:'+key),btn('Next','next:'+key),btn('Later','later:'+key)],[btn('⏱ '+x.minutes+' min · Change','estimate:'+key)],...controls(key))
  rows.push([btn(x.pinned?'Unpin':'Pin','pin:'+key),btn(x.archived?'Restore':'Archive','archive:'+key),btn('Delete','delete:'+key)],...undo(token))
  if(s.bot('intro'))rows.push([btn('Open the app · 3 of 3','login')])
  const text=x.kind==='shopping'?x.entries.map(e=>e.text).join(', '):x.kind==='recipe'?[x.title,...x.ingredients.map(e=>'• '+e),...x.steps].join('\n'):x.body
- const r=await reply(label(x.kind)+(heading?' · '+heading:'')+'\n\n'+text.slice(0,3900),rows)
+ const preview=x.description?'\n'+x.description:''
+ const r=await reply(label(x.kind)+(heading?' · '+heading:'')+'\n\n'+(text+preview).slice(0,3900),rows)
  s.bot('reply'+(mid||r.message_id),{key})
  }
  async function results(query,page=0){
@@ -126,6 +131,7 @@ export function createBot(service,env,call){
  s.bot('search'+(mid||r.message_id),query)
  }
  const op=action||cmd
+ if(op==='start'&&arg==='login')return await reply('Ready to open Noggin?',[[btn('Get my sign-in link','login')]])
  if(op==='start')return await reply(...startCard)
  if(op==='intro'){s.bot('intro',true);return await reply('✍️ Try it · 2 of 3\nSend me something like “buy oat milk”. I’ll keep it in your inbox.',[[btn('Open the app · 3 of 3','login')]])}
  if(op==='login'){
@@ -150,7 +156,14 @@ export function createBot(service,env,call){
  if(prompt?.setting)g=s.settings(prompt.setting==='tz'?{timezone:raw}:{quietStart:raw.split(/\s+/)[0],quietEnd:raw.split(/\s+/)[1]||''}).settings
  return await reply('⚙️ Noggin · connected\nTheme · '+g.theme+'\nNudges per day · '+(g.nudges||'off')+'\nQuiet · '+g.quietStart+' – '+g.quietEnd+'\n'+g.timezone,[['system','light','dark'].map(x=>btn(x,'set:theme:'+x)),[0,1,3,5].map(x=>btn(x?x+'/day':'Off','set:nudges:'+x)),[btn('Quiet hours','quiet'),btn('Timezone','tz')],[btn('Open app','login')]])
  }
- if(action==='undo'){s.undo(a);return await reply('Undone 🌱',menu)}
+ if(action==='undo'){
+ s.undo(a)
+ for(const type of ['shop','todo','now']){
+ const live=s.bot(type)
+ if(live?.mid===mid)return await show(s,id,type,mid,live.page)
+ }
+ return await reply('Undone 🌱',menu)
+ }
  if(action==='add')return await ask('Reply with '+(a==='shop'?'groceries separated by commas.':'one thing to do.'),{kind:a==='shop'?'shopping':'task'})
  if(action==='listpage')return await show(s,id,a,mid,+b)
  if(['tick','toggle','clear'].includes(action)){
@@ -158,7 +171,7 @@ export function createBot(service,env,call){
  const r=action==='clear'?s.clear(a==='shop'?'shopping':'todo'):await s.patch(a,action==='tick'?{entry:b}:{action:'toggle'})
  return await show(s,id,type,mid,Number(c||b||0),r.undo)
  }
- if(action==='open')return await detail(s.get(a))
+ if(action==='open'||action==='inspect')return await detail(s.get(a))
  if(action==='edit'){
  const x=s.get(a)
  for(let i=0;i<x.body.length;i+=3500){
@@ -166,6 +179,14 @@ export function createBot(service,env,call){
  s.bot('reply'+r.message_id,{key:a})
  }
  return
+ }
+ if(action==='estimate'){
+ s.get(a)
+ return await reply('About how long?',chunks([5,10,15,20,30,45,60].map(n=>btn(n+' min','minutes:'+a+':'+n))))
+ }
+ if(action==='minutes'){
+ const r=await s.patch(a,{minutes:Number(b)})
+ return await detail(r.item,r.undo,'Updated')
  }
  if(action==='file'){
  const file=s.attachment(a)
@@ -183,7 +204,7 @@ export function createBot(service,env,call){
  }
  if(action==='pile'){
  const rows=s.list('todo').filter(x=>x.state!=='done').map(x=>[btn(x.state+' · '+x.title.slice(0,44),'nowtask:'+x.id)])
- return await reply('Take your pick',rows.concat([[btn('You choose','choose')]]))
+ return await say('Take your pick',rows.concat([[btn('You choose','choose')]]))
  }
  if(action==='snooze'){
  s.get(a);s.bot('snooze',Date.now()+30*60000)
@@ -194,15 +215,15 @@ export function createBot(service,env,call){
  return await show(s,id,'now',mid,0,result.undo)
  }
  if(action==='page')return await results(s.bot('search'+mid)||'',+a)
- if(op==='find'&&!arg)return await ask('What are you looking for?',{find:true})
+ if(op==='find'&&(!arg||cb))return await ask('What are you looking for?',{find:true})
  if(op==='recent'||op==='find'||prompt?.find)return await results(op==='recent'?'':arg)
  if(op==='list')return await reply('Your lists',menu.slice(1,2))
  if(['now','shop','todo'].includes(op))return await show(s,id,op,mid)
  if(cmd||cb)return await reply(help,menu)
  const media=m.voice||m.audio||m.photo?.at(-1)||m.document
  if(!media&&!m.forward_origin&&!prompt){
- if(/^(?:what.*(?:do|focus|next|now)|one thing)[? ]*$/i.test(raw))return await show(s,id,'now')
  if(/^(?:what|show|open|my|shopping|grocery|to-?do).*\blist\b/i.test(raw))return await show(s,id,/to.?do/i.test(raw)?'todo':'shop')
+ if(/^(?:what.*(?:do|focus|next|now)|one thing)[? ]*$/i.test(raw))return await show(s,id,'now')
  if(/^(?:find |search |show me |what[’'s ]|where |links? from |that .+ recipe)|[’']s (number|phone|email)|\?$/i.test(raw))return await results(raw)
  }
  let buffer
