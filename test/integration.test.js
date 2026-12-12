@@ -719,3 +719,389 @@ test("HTTPS menu, pinned Home and /login launch the Mini App and retain a privat
     }
   }
 });
+
+test("category API groups, reorders, hides and restores safely, with owner-only paths and undo", async (t) => {
+  const { api } = await setup(t);
+  const create = (data) => api(1, "/categories", "POST", data, 201);
+  const { category: parent } = await create({
+    name: "Gifts",
+    emoji: "🎁",
+    position: 1,
+  });
+  const { category: child } = await create({
+    parentId: parent.id,
+    name: "Family",
+  });
+  const path = "/categories/" + parent.id;
+  const { item } = await api(
+    1,
+    "/items",
+    "POST",
+    { body: "A mug", categoryId: parent.id, subcategoryId: child.id },
+    201,
+  );
+  const { item: other } = await api(
+    2,
+    "/items",
+    "POST",
+    { body: "Another thought" },
+    201,
+  );
+  assert.equal((await api(1, "/categories"))[1].id, parent.id);
+  assert.equal((await api(1, path)).subcategories[0].id, child.id);
+  const changed = await api(1, path, "PATCH", {
+    name: "Presents",
+    color: "#123abc",
+    position: 0,
+    emoji: "🎂",
+  });
+  assert.deepEqual((await api(1, "/categories"))[0], changed.category);
+  for (const filter of [
+    "categoryId=" + parent.id,
+    "subcategoryId=" + child.id,
+  ]) {
+    assert.deepEqual(await api(1, "/items?" + filter), [item]);
+    await api(2, "/items?" + filter, "GET", undefined, 404);
+  }
+  assert.deepEqual(await api(1, "/items?categoryId=note"), []);
+  await api(
+    1,
+    "/items/" + item.id,
+    "PATCH",
+    { categoryId: "note", subcategoryId: child.id },
+    400,
+  );
+  await api(1, "/categories/note", "DELETE", undefined, 400);
+  assert.equal((await api(2, "/categories")).length, 9);
+  for (const key of [parent.id, child.id]) {
+    for (const method of ["GET", "DELETE", "PATCH"])
+      await api(
+        2,
+        "/categories/" + key,
+        method,
+        method === "PATCH" ? { name: "Changed" } : undefined,
+        404,
+      );
+    await api(2, "/categories", "POST", { parentId: key, name: "Mine" }, 404);
+  }
+  for (const data of [
+    { categoryId: parent.id },
+    { subcategoryId: child.id },
+    { categoryId: "note", subcategoryId: child.id },
+  ]) {
+    await api(2, "/items", "POST", { body: "Other", ...data }, 404);
+    await api(2, "/items/" + other.id, "PATCH", data, 404);
+  }
+  await api(2, "/items/" + item.id, "PATCH", { categoryId: "note" }, 404);
+  assert.deepEqual(await api(2, "/items/" + other.id), other);
+  await api(1, path, "PATCH", { archived: true });
+  await api(1, "/items/" + item.id, "PATCH", { categoryId: parent.id }, 400);
+  assert.deepEqual(await api(1, "/items"), [item]);
+  await api(1, path, "PATCH", { archived: false });
+  const { undo } = await api(1, path, "DELETE");
+  assert.equal((await api(1, "/items/" + item.id)).categoryId, "note");
+  await api(2, "/undo/" + undo, "POST", {}, 404);
+  await api(1, "/undo/" + undo, "POST", {});
+  assert.deepEqual(await api(1, "/items/" + item.id), item);
+  assert.equal((await api(1, path)).name, "Presents");
+  const edited = await api(1, "/items/" + item.id, "PATCH", {
+    body: "A blue mug",
+  });
+  assert.equal(edited.item.subcategoryId, child.id);
+});
+
+test("Telegram category commands, replies, inline manager and move picker edit in place", async (t) => {
+  const { service, run, calls } = await harness(t);
+  const s = service.scoped(1);
+  const send = (text) => run(1, text);
+  const tap = async (card, name) => {
+    const button = card.reply_markup.inline_keyboard
+      .flat()
+      .find((b) => name.test(b.text));
+    assert.ok(button, String(name));
+    const result = await run(1, "", button.callback_data);
+    if (!result.reply_markup.force_reply) {
+      assert.equal(result.method, "editMessageText");
+      assert.equal(result.message_id, 99);
+    }
+    return result;
+  };
+  await send("make a category called Gift ideas");
+  await send("rename category Gift ideas to Presents");
+  await send("new category Gift ideas 🎁");
+  await send("add subcategory Dinners to Recipes");
+  const dinner = s.category("recipe").subcategories[0];
+  const manager = await send("/categories");
+  assert.deepEqual(
+    manager.reply_markup,
+    (await send("what categories do I have?")).reply_markup,
+  );
+  assert.equal((await s.items()).length, 0);
+  let card = await tap(manager, /🎁 Gift ideas/);
+  card = await tap(card, /Move up/);
+  const gift = s.categories().at(-2);
+  assert.equal(gift.name, "Gift ideas");
+  card = await tap(card, /Colour/);
+  card = await tap(card, /Rose/);
+  assert.notEqual(s.category(gift.id).color, gift.color);
+  const forced = await tap(card, /Rename/);
+  assert.equal(forced.reply_markup.force_reply, true);
+  card = await run(1, "Wish list", null, calls.length);
+  assert.equal(card.message_id, 99);
+  assert.equal(card.method, "editMessageText");
+  assert.match(card.text, /Wish list/);
+  await tap(card, /Emoji/);
+  card = await run(1, "🌟", null, calls.length);
+  assert.match(card.text, /🌟/);
+  await tap(card, /Add subcategory/);
+  card = await run(1, "Books", null, calls.length);
+  assert.match(card.text, /Books/);
+  assert.equal(s.category(gift.id).subcategories.length, 1);
+  await send("hide Wish list");
+  assert.ok(s.category(gift.id).archived);
+  await send("restore Wish list");
+  assert.equal(s.category(gift.id).archived, false);
+  const first = await send("A dinner idea");
+  const mid = calls.length;
+  const original = s.bot("lastItem");
+  await send("A separate note");
+  const last = s.bot("lastItem");
+  card = await run(1, "move this to Recipes › Dinners", null, mid);
+  assert.match(card.text, /Recipes › Dinners/);
+  assert.equal(s.get(original).body, "A dinner idea");
+  assert.equal(s.get(original).subcategoryId, dinner.id);
+  assert.equal(s.get(last).categoryId, "note");
+  await send("move this to Wish list");
+  assert.equal(s.get(original).categoryId, gift.id);
+  card = await tap(first, /Move/);
+  card = await tap(card, /Recipes/);
+  card = await tap(card, /Dinners/);
+  assert.match(card.text, /Recipes › Dinners/);
+  await tap(card, /Undo/);
+  assert.equal(s.get(original).categoryId, gift.id);
+  const confirm = await send("delete category Wish list");
+  assert.ok(s.category(gift.id));
+  card = await tap(confirm, /Yes, delete/);
+  assert.equal(s.get(original).categoryId, "note");
+  await tap(card, /Undo/);
+  assert.equal(s.get(original).categoryId, gift.id);
+  for (const body of [
+    "hide the surprise before Saturday",
+    "I should make a category called Places",
+    "rename my file to Gifts",
+  ])
+    assert.equal((await send(body)).text.includes(body), true);
+  await run(1, "new category Flowers", null, null, {
+    forward_origin: { type: "user" },
+  });
+  assert.equal(s.get(s.bot("lastItem")).body, "new category Flowers");
+});
+
+test("Telegram rejects forged category callbacks, moves, reply prompts and undo across accounts", async (t) => {
+  const { service, run, calls } = await harness(t);
+  const a = service.scoped(1),
+    b = service.scoped(2);
+  const { category, undo } = a.createCategory({ name: "Only Alex" });
+  const id = category.id;
+  const sub = a.createCategory({ parentId: id, name: "Nested" }).category.id;
+  const { item: mine } = await a.capture({ body: "A thought" });
+  const { item: other } = await b.capture({ body: "My thought" });
+  await run(1, "", "catAsk:" + id + ":name");
+  await run(2, "Something else", null, calls.length);
+  for (const cb of [
+    "cat:" + id,
+    "cat:" + sub,
+    "catHide:" + id,
+    "catRemove:" + id,
+    "catColor:" + id + ":1",
+    "catAsk:" + id + ":name",
+    "catUp:" + id,
+    "move:" + mine.id,
+    "move:" + other.id + ":" + id,
+    "place:" + other.id + ":" + id,
+    "place:" + other.id + ":note:" + sub,
+    "place:" + mine.id + ":task",
+    "undo:" + undo,
+  ]) {
+    const result = await run(2, "", cb);
+    assert.match(result.text, /Couldn’t find/);
+    assert.doesNotMatch(JSON.stringify(result), /Only Alex|Nested/);
+  }
+  assert.deepEqual(a.category(id), {
+    ...category,
+    subcategories: [a.category(sub)],
+  });
+  assert.equal(a.get(mine.id).revision, mine.revision);
+  assert.equal(b.get(other.id).revision, other.revision);
+  assert.equal(b.categories().length, 9);
+});
+
+test("web and chat category updates refresh the same pinned Home", async (t) => {
+  const { service, run, api, calls } = await harness(t);
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  await run(1, "/home");
+  const mid = service.scoped(1).bot("home").mid;
+  const latest = async () => {
+    t.mock.timers.tick(1400);
+    await new Promise((resolve) => setImmediate(resolve));
+    return calls
+      .filter((c) => c.method === "editMessageText" && c.message_id === mid)
+      .at(-1);
+  };
+  await api(1, "/categories", "POST", { name: "Reading", position: 0 }, 201);
+  assert.match((await latest()).text, /Reading · 0.*Tasks/s);
+  await run(1, "hide Reading");
+  assert.doesNotMatch((await latest()).text, /Reading/);
+  assert.equal(service.scoped(1).bot("home").mid, mid);
+});
+
+test("Telegram registers the three category commands for everyone and each admin", async (t) => {
+  const { bot, calls, service } = await harness(t);
+  await bot.registerCommands();
+  assert.deepEqual(
+    calls.map((c) => c.scope?.chat_id),
+    [undefined, ...service.admins],
+  );
+  for (const { method, scope, commands } of calls) {
+    assert.equal(method, "setMyCommands");
+    const names = commands.map((c) => c.command);
+    for (const name of ["categories", "newcategory", "move"])
+      assert.ok(names.includes(name));
+    assert.equal(names.includes("users"), Boolean(scope));
+  }
+});
+
+test("ordinary notes, forwarded text and reply edits cannot trigger category management", async (t) => {
+  const { service, run, calls } = await harness(t);
+  const s = service.scoped(1);
+  s.createCategory({ name: "Gifts" });
+  const before = s.categories();
+  const notes = [
+    "New category ideas for the book club",
+    "Hide Gifts in the cupboard",
+    "Delete category labels from the spreadsheet",
+    "Rename category heading to something shorter",
+    "Add subcategory tags to the invoice",
+    "Move this to the attic",
+    "Make a category called Gifts\nDiscuss it with Alex",
+    "Remember to make a category called Music",
+  ];
+  for (const body of notes) {
+    await run(1, body);
+    assert.equal(s.get(s.bot("lastItem")).body, body);
+  }
+  await run(1, "make a category called Music", null, null, {
+    forward_origin: { type: "user" },
+  });
+  const key = s.bot("lastItem");
+  assert.equal(s.get(key).body, "make a category called Music");
+  await run(1, "hide Gifts", null, calls.length);
+  assert.equal(s.get(key).body, "hide Gifts");
+  assert.equal((await s.items()).length, notes.length + 1);
+  assert.deepEqual(s.categories(), before);
+});
+
+test("Telegram slash commands and manager handle typed creation, ordering, hiding and cancelled deletion", async (t) => {
+  const { service, run, calls } = await harness(t);
+  const s = service.scoped(1);
+  const tap = (card, label) => {
+    const button = card.reply_markup.inline_keyboard
+      .flat()
+      .find((b) => b.text.includes(label));
+    assert.ok(button, label);
+    return run(1, "", button.callback_data);
+  };
+  await run(1, "/newcategory Music 🎵");
+  let card = await tap(await run(1, "/newcategory"), "Tasks");
+  assert.ok(card.reply_markup.force_reply);
+  card = await run(1, "Rehearsal", null, calls.length);
+  const folder = s.categories().at(-1);
+  assert.equal(folder.kind, "task");
+  card = await tap(card, "Move up");
+  assert.equal(s.categories().at(-2).id, folder.id);
+  card = await tap(card, "Move down");
+  assert.equal(s.categories().at(-1).id, folder.id);
+  card = await tap(card, "Hide");
+  assert.equal(s.category(folder.id).archived, true);
+  card = await tap(card, "Restore");
+  assert.equal(s.category(folder.id).archived, false);
+  card = await tap(card, "Delete");
+  await tap(card, "Cancel");
+  assert.equal(s.category(folder.id).name, "Rehearsal");
+  await run(1, "Run through the chorus", null, null, { message_id: 101 });
+  const key = s.bot("lastItem");
+  await run(1, "A second thought");
+  await run(1, "/move Rehearsal", null, 101);
+  assert.equal(s.get(key).categoryId, folder.id);
+  assert.equal(s.list("todo")[0].id, key);
+  await tap(await run(1, "/move"), "Music");
+  assert.equal(s.get(key).kind, "note");
+  assert.equal(s.category(s.get(key).categoryId).name, "Music");
+});
+
+test("Telegram pages category buttons on the same Home and opens a custom group", async (t) => {
+  const { service, run, calls } = await harness(t);
+  const s = service.scoped(1);
+  for (let i = 0; i < 4; i++) s.createCategory({ name: "Collection " + i });
+  const last = s.categories().at(-1);
+  await s.capture({ categoryId: last.id, body: "A keepsake" });
+  await run(1, "/home");
+  const mid = s.bot("home").mid;
+  let card = calls.find(
+    (c) => c.method === "sendMessage" && c.text.includes("Noggin · Home"),
+  );
+  for (const label of ["More →", last.name, "Back to home"]) {
+    const button = card.reply_markup.inline_keyboard
+      .flat()
+      .find((b) => b.text.includes(label));
+    assert.ok(button, label);
+    card = await run(1, "", button.callback_data);
+    assert.equal(card.message_id, mid);
+    assert.equal(card.method, "editMessageText");
+    if (label === last.name) assert.match(card.text, /Collection 3 · 1/);
+  }
+  assert.equal(calls.filter((c) => c.method === "pinChatMessage").length, 1);
+});
+
+test("API supports multipart assignment, clearing a subcategory and undoing a parent delete with media", async (t) => {
+  const { api } = await setup(t);
+  const parent = (await api(1, "/categories", "POST", { name: "Album" }, 201))
+    .category.id;
+  const child = (
+    await api(
+      1,
+      "/categories",
+      "POST",
+      { parentId: parent, name: "Friends" },
+      201,
+    )
+  ).category.id;
+  const form = new FormData();
+  form.set("file", new Blob([image]), "photo.png");
+  form.set("subcategoryId", child);
+  const { item } = await api(1, "/items", "POST", form, 201);
+  assert.equal(item.categoryId, parent);
+  const path = "/items/" + item.id;
+  const cleared = await api(1, path, "PATCH", { subcategoryId: null });
+  assert.equal(cleared.item.subcategoryId, undefined);
+  assert.equal(cleared.item.categoryId, parent);
+  await api(1, "/undo/" + cleared.undo, "POST", {});
+  const { undo } = await api(1, "/categories/" + parent, "DELETE");
+  assert.deepEqual(await api(1, path + "/attachment"), image);
+  await api(1, "/undo/" + undo, "POST", {});
+  assert.deepEqual(await api(1, path), item);
+  assert.deepEqual(await api(1, path + "/attachment"), image);
+});
+
+test("Telegram resolves category paths with 'to' inside the name", async (t) => {
+  const { service, run } = await harness(t);
+  await run(1, "make a category called Places to visit");
+  await run(1, "add subcategory Things to do to Places to visit");
+  await run(
+    1,
+    "rename category Places to visit › Things to do to Trips to book",
+  );
+  const s = service.scoped(1);
+  assert.equal(s.categories().at(-1).subcategories[0].name, "Trips to book");
+  assert.deepEqual(await s.items(), []);
+});

@@ -6,7 +6,7 @@ Noggin gives a small circle of friends a private inbox and a single task to focu
 
 <p>
 <img src="screenshots-review/now-light.png" width="210" alt="One Thing with the daytime illustration">
-<img src="screenshots-review/inbox-categories-dark.png" width="210" alt="Inbox at night with category counts">
+<img src="screenshots-review/categories-inbox-dark.png" width="210" alt="Inbox at night with category counts">
 <img src="screenshots-review/shopping-light.png" width="210" alt="Shopping list">
 </p>
 
@@ -30,12 +30,42 @@ Open [the local demo](http://localhost:8080/?dev=1). It starts empty. Try “Cal
 
 - **Open Noggin** in the bot menu, pinned Home or `/login` launches the Telegram Mini App. After approval, you sign in automatically. New friends should send `/start` to the bot and wait for an admin. To sign in separately in a browser or PWA, use **Open in browser ↗** from `/login`.
 - Tap **+** to paste, write, attach a photo, or record a voice note. Use **Fix** on a confirmation or the type selector in detail to correct a guess. An installed Android PWA can receive shared text, a link, a photo or audio. Open the installed app online once to activate its service worker.
-- **Inbox** keeps the newest captures first. Tap a category at the top to filter by type. Pin favorites or archive anything. Open a note to edit it in place. In Telegram, reply to the saved message with replacement text or tap Edit for a copyable version.
-- **Telegram Home** lists all nine categories in the same fixed order as the Inbox filters. Each shows its two newest captures or “· nothing yet” when empty. Counts exclude archived items and count each shopping list once. Tap a category to browse it, then **Back to home** to see all categories. The bot quietly pins Home after approval and sets it up for existing users on startup. Changes in either app refresh the message in place. Send `/home` to return to the overview and restore the pin.
+- **Inbox** keeps the newest captures first. Tap a category to see its subcategories, then tap a subcategory to narrow the list. Tap the same subcategory again to clear it. Use **Move** on a save confirmation or item to change where it lives. Pin favorites or archive anything. Open a note to edit it in place. In Telegram, reply to the saved message with replacement text or tap Edit for a copyable version.
+- **Telegram Home** follows your Inbox category order, including empty categories. It shows counts, up to two recent captures and a compact breakdown by subcategory. Each shopping capture counts once. Large collections get shorter previews or summary counts and pages of 12 category buttons. Tap a category to browse, then **Back to home** to return. The bot quietly pins Home after approval, syncs Home on startup and refreshes the message when either interface changes. Send `/home` to restore the pin.
 - **Find** understands phrases like “Sam’s number”, “that pasta recipe” and “links from this week”. Local parsing and SQLite FTS5 work without a model.
 - **Now** shows one task. **Stuck** offers tiny steps and a five-minute start. **Not now** rotates to another Next task or puts the last one into Later. Open **Task pile** to pick one or let Noggin choose. The to-do list and task pile share the same tasks.
 - **Lists** includes shopping and to-do checklists. Recipes can send all ingredients to shopping. Clearing checked tasks archives them. Clearing groceries removes checked entries and archives fully checked captures. Changes offer temporary undo.
 - **Settings** controls appearance, Telegram nudges, local quiet hours and timezone. Nudges default to off. For 1, 3 or 5 nudges, Noggin divides the awake interval into equal windows. Snooze requests a reminder in 30 minutes, deferred during quiet hours. Equal quiet times mean no quiet interval.
+
+## Categories and subcategories
+
+Open **Settings → Categories** in the web app or Mini App, or send **`/categories`** in Telegram. Add a category, choose its type, and give it a name, an emoji and a colour. Tap an existing category to edit it, add examples for sorting or create a subcategory. Use the arrows to change the order. Each account has room for 40 categories including the nine built-ins, with up to 12 subcategories each. Hidden entries still count.
+
+**Type and location are separate.** The item's `kind` controls how Noggin handles it. For example, a task in a custom Work category still appears in Now and the to-do list. A category has one fixed kind, shared by its subcategories. Moving within that kind preserves details such as shopping ticks. Moving to a different kind rebuilds details from the original text and can reset checklists or task progress. Use **Undo** to reverse the move.
+
+**Hide** removes a branch from category filters, Move and Home. Its captures remain accessible in All and Find, and lists still work. Restore it in the manager. You can rename or hide built-ins. Deleting a custom subcategory moves its captures to the parent. Deleting a custom category removes its subcategories and moves all their captures to the built-in category for that kind. Both interfaces ask for confirmation. Undo is available for ten minutes unless a newer change conflicts.
+
+### Telegram shortcuts
+
+| Send | Result |
+| --- | --- |
+| `/categories` or `what categories do I have?` | Open the manager, including hidden categories |
+| `/newcategory` | Choose a type and reply with a name |
+| `/newcategory Gift ideas 🎁` or `make a category called Gift ideas` | Create a Notes category |
+| `add subcategory Dinners to Recipes` | Create a subcategory with the parent’s type |
+| `rename category Gift ideas to Presents` | Change a name without moving items |
+| `hide Presents` or `restore Presents` | Hide or show a category |
+| `delete category Presents` | Preview the destination and confirm or cancel |
+| `/move` or the **Move** button | Pick a category and optionally a subcategory |
+| `move this to Recipes › Dinners` or `/move Recipes > Dinners` | Move the item you reply to, or the last item the bot showed you |
+
+Use the full path for a subcategory. Names match without regard to case. Send commands as standalone messages. A reply to a saved item normally edits it, with an explicit move taking precedence. Forwarded text and media captions skip category commands.
+
+### Sorting and upgrades
+
+Without an AI key, Noggin matches words and common English plurals in visible names and sorting examples within the detected kind. With AI enabled, classification can send that account’s visible category and subcategory names, IDs, kinds and shortened examples to the configured provider. The category data is limited to 24 rows and 4 KiB in display order. Noggin accepts only an offered path of the same kind with confidence of at least 0.75. Missing, unknown or low-confidence choices use the built-in category. If the provider is unavailable, local rules take over. Keep sensitive information out of names and examples.
+
+Back up the stopped service’s data volume before upgrading. Startup creates `category_config` if missing, including on an empty database. Existing accounts see the original nine categories until they customise them. Older captures use their kind as their category on read. Startup leaves item documents, search indexes and existing Undo records in place. No backfill or manual migration is required. See the [category API](docs/API.md#categories).
 
 ## Deploy with Docker Compose
 
@@ -46,7 +76,7 @@ Open [the local demo](http://localhost:8080/?dev=1). It starts empty. Try “Cal
 5. Each admin should message the bot with `/start` first so Telegram can deliver approval requests. Admin IDs are automatically approved. Friends send `/start` in a private chat. Admins can approve or decline from the notification and manage access later with `/users`. Blocking revokes sessions. Removing an admin ID removes the role on restart. Use `/users` to block the account if needed.
 6. With an HTTPS `PUBLIC_BASE_URL` (production uses `https://noggin.coolphill.com`), startup sets the default private-chat menu button and refreshes pinned Home cards. The Mini App opens at this origin. The browser button in `/login` carries a separate single-use, 15-minute magic link. Open it in the browser that will use Noggin. If a browser or installed PWA uses separate cookies, request a fresh link for it. On iOS, use Safari’s Add to Home Screen. On Android, use Chrome’s Install option.
 
-Send messages directly or use `/start`, `/home`, `/now`, `/list`, `/shop`, `/todo`, `/find`, `/recent`, `/login`, `/settings`, `/help`. Telegram list cards update in place. Send `/shop` again to bring a list back to the bottom.
+Send messages directly or use `/start`, `/home`, `/now`, `/list`, `/shop`, `/todo`, `/find`, `/recent`, `/categories`, `/newcategory`, `/move`, `/login`, `/settings`, `/help`. Telegram list cards update in place. Send `/shop` again to bring a list back to the bottom.
 
 ## Telegram Mini App
 
@@ -86,7 +116,7 @@ See [`.env.example`](.env.example) for a ready-to-copy template.
 
 One Node process serves the React PWA, [JSON API](docs/API.md), SSE and Telegram. Both interfaces use the same user-scoped service. Login tokens are stored as hashes. Private media is served through authenticated endpoints. Deleted items stay recoverable for ten minutes. Noggin removes unreferenced uploads when Undo expires or is used. It also checks for orphaned uploads at startup and every ten minutes. The database and files are unencrypted on disk. Protect the volume and backups.
 
-Noggin checks text, captions, edits, search terms and available transcripts for likely credentials before saving them. It rejects labels with values, likely API keys, bearer tokens, and suspicious strings near usernames. “Password reset email from bank” is an ordinary reminder and is allowed. The detector can miss secrets or flag innocent text. Photos have no OCR, and untranscribed audio cannot be scanned. Never send credentials. Telegram receives messages before the bot can request deletion.
+Noggin checks category names and examples, text, captions, edits, search terms and available transcripts for likely credentials before saving them. It rejects labels with values, likely API keys, bearer tokens, and suspicious strings near usernames. “Password reset email from bank” is an ordinary reminder and is allowed. The detector can miss secrets or flag innocent text. Photos have no OCR, and untranscribed audio cannot be scanned. Never send credentials. Telegram receives messages before the bot can request deletion.
 
 Without a key the app uses English heuristics. With a key it sends eligible text and search terms to the configured provider. Audio is sent only with a transcription model. The monthly estimate uses the configured token rate plus $0.006 per estimated audio minute at 240 KB/minute. Usage can differ from invoices. In-flight requests may exceed the cap. Noggin switches to local rules at the limit and attempts one Telegram alert to admins per month. Set a provider-side spending limit for billing enforcement.
 
@@ -103,6 +133,8 @@ npm run screenshots
 ```
 
 Tests use temporary databases, mocked Telegram and AI calls, and real HTTP requests. The screenshot script builds the UI, starts a disposable localhost instance with dev login, seeds two accounts and exercises editing, credential rejection, correction, undo, live updates and theme switching. It writes [light and dark PNGs](screenshots-review/) at 390 × 844 CSS pixels and 2× scale. Preview art and audio in the demo are local fixtures. See [design review](docs/REVIEW.md).
+
+Run `npm run screenshots -- --categories` to exercise category management, filtering, moving and Undo. It saves the manager, editor, Inbox and picker as `screenshots-review/categories-{list,edit,inbox,picker}-{light,dark}.png` at 390 × 844 pixels.
 
 Run `npm run screenshots -- --home` to check Inbox ordering and category filtering, then save 390 × 844 Inbox screenshots and Telegram Home mockups at 1× scale.
 

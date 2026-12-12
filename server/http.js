@@ -151,10 +151,23 @@ export function createApp(service, env) {
       service.events.off("change", emit);
     });
   });
+  api.get("/categories", (req, res) => res.json(req.scope.categories()));
+  api.get("/categories/:id", (req, res) =>
+    res.json(req.scope.category(req.params.id)),
+  );
+  api.post("/categories", (req, res) =>
+    res.status(201).json(req.scope.createCategory(req.body)),
+  );
+  api.patch("/categories/:id", (req, res) =>
+    res.json(req.scope.updateCategory(req.params.id, req.body)),
+  );
+  api.delete("/categories/:id", (req, res) =>
+    res.json(req.scope.deleteCategory(req.params.id)),
+  );
   api.get("/items", async (req, res) => {
     const { q = "", kind } = req.query;
     ensure(typeof q === "string");
-    res.json(await req.scope.items(q, kind));
+    res.json(await req.scope.items(q, kind, req.query));
   });
   api.post("/items", upload, async (req, res) =>
     res
@@ -203,15 +216,13 @@ export function createApp(service, env) {
       err instanceof ZodError ||
       err instanceof multer.MulterError ||
       err.status === 400;
-    res
-      .status(err.public ? err.status : invalid ? 400 : 500)
-      .json({
-        error: err.public
-          ? err.message
-          : invalid
-            ? "Please check the text or file and try again."
-            : "Something went wrong. Try again in a moment.",
-      });
+    res.status(err.public ? err.status : invalid ? 400 : 500).json({
+      error: err.public
+        ? err.message
+        : invalid
+          ? "Please check the text or file and try again."
+          : "Something went wrong. Try again in a moment.",
+    });
   });
   return app;
 }

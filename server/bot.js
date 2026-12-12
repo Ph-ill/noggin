@@ -1,7 +1,8 @@
 import { kinds, local } from "./parse.js";
 import { ensure } from "./service.js";
 import { createHash } from "node:crypto";
-import { categories, inbox } from "../shared/inbox.js";
+import { categoryChat } from "./category-chat.js";
+import { categories, inbox, defaults, locationOf } from "../shared/inbox.js";
 const signature = (card) =>
   createHash("sha256").update(JSON.stringify(card)).digest("hex");
 const label = (k) =>
@@ -25,6 +26,9 @@ const commands = {
   todo: "To-do list",
   find: "Search your captures",
   recent: "Open your inbox",
+  categories: "Arrange your categories",
+  newcategory: "Add a category",
+  move: "Move a capture",
   login: "Open the app",
   settings: "Theme and gentle nudges",
   help: "How to use Noggin",
@@ -45,7 +49,7 @@ const menu = [
   [btn("Open Noggin ↗", "login")],
 ];
 const help =
-  "Send anything to save it. Try “milk, bread and eggs” or “call Sam”. Ask “Sam’s number” or “what should I do now?”\n\nSee your latest captures by category with /home. Reply to a saved note to edit it. Tap its type to change where it lives.";
+  "Send anything to save it. Try “milk, bread and eggs” or “call Sam”. Ask “Sam’s number” or “what should I do now?”\n\nSee your latest captures by category with /home. Reply to a saved note to edit it. Tap Move to give it a new home. Arrange your categories with /categories.";
 const controls = (id) => [
   [
     btn("✓ Done", "done:" + id),
@@ -66,10 +70,13 @@ function shortTitle(item) {
         .replace(/[,\s]+$/, "") + "…"
     : title;
 }
-export function homeCard(items, kind, page = 0) {
-  const { all, groups } = inbox(items);
+export function homeCard(items, kind, page = 0, tree = defaults) {
+  const { all, groups } = inbox(items, tree);
   const group = groups.get(kind);
-  const category = (key) => categories[key][1] + " " + categories[key][0];
+  const category = (key) => {
+    const c = tree.find((c) => c.id === key);
+    return c.emoji + " " + c.name;
+  };
   const empty = "\n  · nothing yet";
   if (group) {
     const heading = category(kind) + " · " + group.length;
@@ -90,26 +97,74 @@ export function homeCard(items, kind, page = 0) {
     return [heading + "\nNewest first · " + (page + 1) + " of " + pages, rows];
   }
 
-  let text = "🌱 Noggin · Home";
-  const entities = [{ type: "bold", offset: 0, length: text.length }];
-  const buttons = [];
-  if (!all.length)
-    text += "\n\nSend a thought, link or photo to start your inbox.";
-  for (const [key, captures] of groups) {
-    const heading = category(key) + " · " + captures.length;
-    text += "\n\n";
-    entities.push({
-      type: "bold",
-      offset: text.length,
-      length: heading.length,
-    });
-    text += heading;
-    if (!captures.length) text += empty;
-    for (const item of captures.slice(0, 2))
-      text += "\n  • " + shortTitle(item);
-    buttons.push(btn(category(key), "home:" + key + ":0"));
+  const entries = [...groups].map(([key, captures]) => {
+    const children = tree
+      .find((c) => c.id === key)
+      .subcategories.filter((c) => !c.archived);
+    const counts = new Map();
+    for (const x of captures)
+      counts.set(x.subcategoryId, (counts.get(x.subcategoryId) || 0) + 1);
+    return {
+      key,
+      heading: category(key) + " · " + captures.length,
+      previews: captures.slice(0, 2).map((x) => "\n  • " + shortTitle(x)),
+      children: children.map(
+        (c) => "\n  ↳ " + c.name + " · " + (counts.get(c.id) || 0),
+      ),
+    };
+  });
+  const size = 12;
+  page = Math.max(0, Math.min(page, Math.ceil(entries.length / size) - 1));
+  const rows = chunks(
+    entries
+      .slice(page * size, (page + 1) * size)
+      .map(({ key }) => btn(category(key), "home:" + key + ":0")),
+  );
+  const nav = [];
+  if (page) nav.push(btn("← Previous", "home::" + (page - 1)));
+  if ((page + 1) * size < entries.length)
+    nav.push(btn("More →", "home::" + (page + 1)));
+  if (nav.length) rows.push(nav);
+
+  // Rebuild whole sections so UTF-16 entity offsets always match the final text.
+  for (const [limit, compact] of [
+    [2, false],
+    [1, false],
+    [0, false],
+    [2, true],
+    [1, true],
+    [0, true],
+  ]) {
+    let text = "🌱 Noggin · Home";
+    const entities = [{ type: "bold", offset: 0, length: text.length }];
+    if (!all.length)
+      text += "\n\nSend a thought, link or photo to start your inbox.";
+    if (!entries.length) text += "\n\nShow categories again with /categories.";
+    for (const [i, { heading, previews, children }] of entries.entries()) {
+      const body =
+        (previews.length ? previews.slice(0, limit).join("") : empty) +
+        (compact && children.length
+          ? "\n  ↳ " +
+            children.length +
+            (children.length === 1 ? " subcategory" : " subcategories")
+          : children.join(""));
+      if (
+        compact &&
+        !limit &&
+        text.length + heading.length + body.length > 4070
+      ) {
+        text += "\n\n+" + (entries.length - i) + " more";
+        break;
+      }
+      entities.push({
+        type: "bold",
+        offset: text.length + 2,
+        length: heading.length,
+      });
+      text += "\n\n" + heading + body;
+    }
+    if (text.length < 4096) return [text, rows, { entities }];
   }
-  return [text, chunks(buttons), { entities }];
 }
 export function nudgeSlot(settings, date) {
   const { day, minute } = local(date, settings.timezone);
@@ -140,6 +195,16 @@ export function createBot(service, env, call) {
       await call("setChatMenuButton", {
         menu_button: { type: "web_app", ...launch },
       });
+  }
+  async function registerCommands() {
+    await call("setMyCommands", {
+      commands: menus.filter(({ command }) => command !== "users"),
+    });
+    for (const id of service.admins)
+      await call("setMyCommands", {
+        scope: { type: "chat", chat_id: id },
+        commands: menus,
+      }).catch(() => {});
   }
   const send = (id, text, keyboard = [], extra = {}) =>
     call("sendMessage", {
@@ -273,7 +338,7 @@ export function createBot(service, env, call) {
     if (id.startsWith("dev-") || service.user(id)?.status !== "approved")
       return;
     const s = service.scoped(id);
-    const card = homeCard(await s.items(), kind, page);
+    const card = homeCard(await s.items(), kind, page, s.categories());
     if (launch) card[1].push([launch]);
     const hash = signature(card);
     const live = s.bot("home");
@@ -411,7 +476,8 @@ export function createBot(service, env, call) {
         const key = x.id;
         const rows = [
           [
-            btn(label(x.kind) + " · Change", "fix:" + key),
+            btn("↗ Move", "move:" + key),
+            btn(label(x.kind), "fix:" + key),
             btn("✏️ Edit", "edit:" + key),
           ],
         ];
@@ -455,22 +521,27 @@ export function createBot(service, env, call) {
                 ].join("\n")
               : x.body;
         const preview = x.description ? "\n" + x.description : "";
+        const { category, path } = locationOf(s.categories(), x);
         const r = await reply(
-          label(x.kind) +
+          category.emoji +
+            " " +
+            path +
             (heading ? " · " + heading : "") +
             "\n\n" +
             (text + preview).slice(0, 3900),
           rows,
         );
         s.bot("reply" + (mid || r.message_id), { key });
+        s.bot("lastItem", key);
       }
       async function results(query, page = 0) {
         const all = await s.items(query);
+        const tree = s.categories();
         const rows = all
           .slice(page * 8, page * 8 + 8)
           .map((x) => [
             btn(
-              categories[x.kind][1] + " " + x.title.slice(0, 50),
+              locationOf(tree, x).category.emoji + " " + x.title.slice(0, 50),
               "open:" + x.id,
             ),
           ]);
@@ -489,6 +560,29 @@ export function createBot(service, env, call) {
         );
         s.bot("search" + (mid || r.message_id), query);
       }
+      const media = m.voice || m.audio || m.photo?.at(-1) || m.document;
+      if (
+        !media &&
+        !m.forward_origin &&
+        (await categoryChat({
+          s,
+          action,
+          a,
+          b,
+          c,
+          cmd,
+          arg,
+          raw,
+          prompt,
+          mid,
+          ask,
+          reply,
+          detail,
+          edit: (message, ...args) => edit(id, message, ...args),
+          replying: m.reply_to_message?.message_id,
+        }))
+      )
+        return;
       const op = action || cmd;
       if (op === "home")
         return await home(id, {
@@ -581,6 +675,7 @@ export function createBot(service, env, call) {
               btn(x ? x + "/day" : "Off", "set:nudges:" + x),
             ),
             [btn("Quiet hours", "quiet"), btn("Timezone", "tz")],
+            [btn("Categories", "cat")],
             [btn("Open app", "login")],
           ],
         );
@@ -737,7 +832,6 @@ export function createBot(service, env, call) {
       if (["now", "shop", "todo"].includes(op))
         return await show(s, id, op, mid);
       if (cmd || cb) return await reply(help, menu);
-      const media = m.voice || m.audio || m.photo?.at(-1) || m.document;
       if (!media && !m.forward_origin && !prompt) {
         if (
           /^(?:what|show|open|my|shopping|grocery|to-?do).*\blist\b/i.test(raw)
@@ -758,6 +852,7 @@ export function createBot(service, env, call) {
         buffer = await call("download", { file_id: media.file_id });
       }
       const r = await s.capture({ body: raw, kind: prompt?.kind }, buffer);
+      s.bot("original" + m.message_id, r.item.id);
       return await detail(
         r.item,
         r.undo,
@@ -806,7 +901,7 @@ export function createBot(service, env, call) {
       } catch {}
     }
   }
-  return { handle, tick, refresh, syncHomes, setMenu };
+  return { handle, tick, refresh, syncHomes, setMenu, registerCommands };
 }
 export async function poll(service, env) {
   const token = env.TELEGRAM_BOT_TOKEN;
@@ -866,12 +961,7 @@ export async function poll(service, env) {
   for (;;)
     try {
       if (!registered) {
-        await call("setMyCommands", { commands: menus.slice(0, -1) });
-        for (const id of service.admins)
-          await call("setMyCommands", {
-            scope: { type: "chat", chat_id: id },
-            commands: menus,
-          }).catch(() => {});
+        await bot.registerCommands();
         registered = true;
       }
       const batch = await call("getUpdates", {
