@@ -118,11 +118,12 @@ test("One Thing, tiny steps, undo, settings and credential rejection", async (t)
     3,
   );
 });
-async function harness(t) {
-  const { env, service } = await setup(t);
+async function harness(t, onCall) {
+  const { env, service, api } = await setup(t);
   const calls = [];
   const bot = createBot(service, env, async (method, args) => {
     calls.push({ method, ...args });
+    onCall?.(method, args);
     return { message_id: calls.length };
   });
   async function run(id, text, data, reply, extra = {}) {
@@ -141,7 +142,7 @@ async function harness(t) {
     );
     return calls.at(-1);
   }
-  return { run, calls, service, bot };
+  return { run, calls, service, bot, api };
 }
 test("bot isolates reads, updates, reply edits, delete, list, search, and file sends", async (t) => {
   const { run, calls, service } = await harness(t);
@@ -178,7 +179,9 @@ test("bot onboarding, credentials, note replacement and live lists", async (t) =
   const { run, service, calls } = await harness(t);
   await run(3, "/start");
   assert.equal(service.user(3).status, "pending");
+  assert.ok(!calls.some((c) => c.method === "pinChatMessage"));
   await run(1, "", "approve:3");
+  assert.ok(service.scoped(3).bot("home").mid);
   assert.equal(service.user(3).status, "approved");
   await run(3, "password: 1234");
   assert.equal(calls.at(-2).method, "deleteMessage");
@@ -372,4 +375,153 @@ test("audio without keys stays playable with range requests", async (t) => {
   });
   assert.equal(r.status, 206);
   assert.equal((await r.arrayBuffer()).byteLength, 10);
+});
+
+test("startup and /start pin one private, user-scoped Home per approved Telegram account", async (t) => {
+  const { bot, service, run, calls } = await harness(t);
+  service.register(3, "Pending");
+  service.register("dev-test", "Web", true);
+  await service.scoped(1).capture({ body: "Only Alice" });
+  await service.scoped(2).capture({ body: "Only Bob" });
+  await Promise.all([bot.syncHomes(), run(1, "/start")]);
+  await bot.syncHomes();
+  for (const [id, own, other] of [
+    ["1", "Alice", "Bob"],
+    ["2", "Bob", "Alice"],
+  ]) {
+    const { mid } = service.scoped(id).bot("home");
+    const message = calls[mid - 1];
+    assert.equal(message.chat_id, id);
+    assert.ok(message.text.includes(own));
+    assert.ok(!message.text.includes(other));
+    assert.deepEqual(
+      calls.filter((c) => c.method === "pinChatMessage" && c.chat_id === id),
+      [
+        {
+          method: "pinChatMessage",
+          chat_id: id,
+          message_id: mid,
+          disable_notification: true,
+        },
+      ],
+    );
+  }
+  assert.ok(!calls.some((c) => c.chat_id === "3" || c.chat_id === "dev-test"));
+  assert.equal(
+    calls.filter((c) => c.text?.includes("Noggin · Home")).length,
+    2,
+  );
+  const count = calls.length;
+  await run(1, "/home", null, null, { chat: { id: 1, type: "group" } });
+  await run(1, "/home", null, null, { chat: { id: 2, type: "private" } });
+  assert.equal(calls.length, count);
+});
+
+test("Home pages newest first in place, opens details separately and goes back", async (t) => {
+  const { service, run, calls } = await harness(t);
+  const s = service.scoped(1);
+  for (let i = 1; i <= 10; i++)
+    await s.capture({ body: "Memo " + i, kind: "note" });
+  await service.scoped(2).capture({ body: "Secret", kind: "note" });
+  await run(1, "/home");
+  const { mid } = s.bot("home");
+  const home = calls[mid - 1];
+  const tap = (message, match) =>
+    run(
+      1,
+      "",
+      message.reply_markup.inline_keyboard
+        .flat()
+        .find((b) => match.test(b.text)).callback_data,
+      null,
+      { message_id: mid },
+    );
+  const page = await tap(home, /Notes/);
+  assert.equal(page.method, "editMessageText");
+  assert.equal(page.message_id, mid);
+  assert.match(page.text, /Notes · 10.*1 of 2/s);
+  assert.equal(page.reply_markup.inline_keyboard[0][0].text, "Memo 10");
+  assert.doesNotMatch(JSON.stringify(page), /Secret/);
+  const detail = await tap(page, /Memo 10/);
+  assert.equal(detail.method, "sendMessage");
+  assert.match(detail.text, /Memo 10/);
+  const last = await tap(page, /Older/);
+  assert.equal(last.message_id, mid);
+  assert.deepEqual(
+    last.reply_markup.inline_keyboard.slice(0, 2).map(([b]) => b.text),
+    ["Memo 2", "Memo 1"],
+  );
+  const newer = await tap(last, /Newer/);
+  assert.deepEqual(newer, page);
+  const back = await tap(newer, /Back/);
+  assert.equal(back.message_id, mid);
+  assert.equal(back.text, home.text);
+  assert.deepEqual(back.reply_markup, home.reply_markup);
+});
+
+test("Telegram and HTTP changes debounce per chat and skip identical Home edits", async (t) => {
+  const { run, calls, api, service } = await harness(t);
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  async function advance(ms) {
+    t.mock.timers.tick(ms);
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+  await run(1, "/home");
+  const { mid } = service.scoped(1).bot("home");
+  const edits = () => calls.filter((c) => c.method === "editMessageText");
+  const { item } = await api(1, "/items", "POST", { body: "A draft" }, 201);
+  await advance(800);
+  await api(1, "/items/" + item.id, "PATCH", { body: "Revised draft" });
+  await run(1, "From Telegram");
+  await advance(800);
+  assert.equal(edits().length, 0);
+  await advance(500);
+  assert.equal(edits().length, 1);
+  assert.match(edits()[0].text, /From Telegram.*Revised draft/s);
+  await api(1, "/items/" + item.id, "PATCH", { pinned: true });
+  await advance(1500);
+  assert.equal(edits().length, 1);
+  const { undo } = await api(1, "/items/" + item.id, "DELETE");
+  await advance(1500);
+  assert.doesNotMatch(edits()[1].text, /draft/);
+  await api(1, "/undo/" + undo, "POST", {});
+  await advance(1500);
+  assert.equal(edits()[2].text, edits()[0].text);
+  assert.ok(edits().every((c) => c.chat_id === "1" && c.message_id === mid));
+  assert.equal(calls.filter((c) => c.method === "pinChatMessage").length, 1);
+});
+
+test("missing or uneditable Home is replaced once, even when pinning fails", async (t) => {
+  let failure;
+  const { service, run, calls, bot } = await harness(t, (method) => {
+    if (method === "pinChatMessage") throw Error("Forbidden");
+    if (method === "editMessageText" && failure) throw Error(failure);
+  });
+  await run(1, "/start");
+  const s = service.scoped(1);
+  const sent = () =>
+    calls.filter(
+      (c) => c.method === "sendMessage" && c.text.includes("Noggin · Home"),
+    );
+  assert.equal(sent().length, 1);
+  for (const error of [
+    "message to edit not found",
+    "message can't be edited",
+  ]) {
+    const { mid } = s.bot("home");
+    const count = sent().length;
+    await s.capture({ body: "A change" });
+    failure = "Too Many Requests";
+    await bot.refresh("1");
+    assert.equal(sent().length, count);
+    failure = "Bad Request: " + error;
+    await Promise.all([bot.refresh("1"), bot.refresh("1")]);
+    const next = s.bot("home").mid;
+    assert.notEqual(next, mid);
+    assert.equal(sent().length, count + 1);
+    assert.equal(calls.at(-1).method, "pinChatMessage");
+    assert.equal(calls.at(-1).message_id, next);
+    await bot.refresh("1");
+    assert.equal(sent().length, count + 1);
+  }
 });

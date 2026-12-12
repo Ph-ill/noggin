@@ -4,7 +4,7 @@ Noggin gives a small circle of friends a private inbox and a single task to focu
 
 <p>
 <img src="screenshots-review/now-light.png" width="210" alt="One Thing with the daytime illustration">
-<img src="screenshots-review/inbox-dark.png" width="210" alt="Inbox at night">
+<img src="screenshots-review/inbox-categories-dark.png" width="210" alt="Inbox at night with category counts">
 <img src="screenshots-review/shopping-light.png" width="210" alt="Shopping list">
 </p>
 
@@ -27,7 +27,8 @@ Open [the local demo](http://localhost:8080/?dev=1). It starts empty. Try “Cal
 ## Use Noggin
 
 - Tap **+** to paste, write, attach a photo, or record a voice note. Use **Fix** on a confirmation or the type selector in detail to correct a guess. An installed Android PWA can receive shared text, a link, a photo or audio. Open the installed app online once to activate its service worker.
-- **Inbox** keeps the newest captures first. Pin favorites or archive anything. Open a note to edit it in place. In Telegram, reply to the saved message with replacement text or tap Edit for a copyable version.
+- **Inbox** keeps the newest captures first. Tap a category at the top to filter by type. Pin favorites or archive anything. Open a note to edit it in place. In Telegram, reply to the saved message with replacement text or tap Edit for a copyable version.
+- **Telegram Home** shows your two newest captures in each category, starting with the most recently added item’s category. Counts exclude archived items and count each shopping list once. Tap a category to browse it, then **Back to home** to see all categories. The bot quietly pins Home after approval and sets it up for existing users on startup. Changes in either app refresh the message in place. Send `/home` to return to the overview and restore the pin.
 - **Find** understands phrases like “Sam’s number”, “that pasta recipe” and “links from this week”. Local parsing and SQLite FTS5 work without a model.
 - **Now** shows one task. **Stuck** offers tiny steps and a five-minute start. **Not now** rotates to another Next task or puts the last one into Later. Open **Task pile** to pick one or let Noggin choose. The to-do list and task pile share the same tasks.
 - **Lists** includes shopping and to-do checklists. Recipes can send all ingredients to shopping. Clearing checked tasks archives them. Clearing groceries removes checked entries and archives fully checked captures. Changes offer temporary undo.
@@ -42,7 +43,7 @@ Open [the local demo](http://localhost:8080/?dev=1). It starts empty. Try “Cal
 5. Each admin should message the bot with `/start` first so Telegram can deliver approval requests. Admin IDs are automatically approved. Friends send `/start` in a private chat. Admins can approve or decline from the notification and manage access later with `/users`. Blocking revokes sessions. Removing an admin ID removes the role on restart. Use `/users` to block the account if needed.
 6. Approved friends send `/login` for a single-use, 15-minute link. Open it in the browser that will use Noggin. If a browser or installed PWA uses separate cookies, request a fresh link for it. On iOS, use Safari’s Add to Home Screen. On Android, use Chrome’s Install option.
 
-Send messages directly or use `/start`, `/now`, `/list`, `/shop`, `/todo`, `/find`, `/recent`, `/login`, `/settings`, `/help`. Telegram list cards update in place. Send `/shop` again to bring a list back to the bottom.
+Send messages directly or use `/start`, `/home`, `/now`, `/list`, `/shop`, `/todo`, `/find`, `/recent`, `/login`, `/settings`, `/help`. Telegram list cards update in place. Send `/shop` again to bring a list back to the bottom.
 
 ## Configuration
 
@@ -88,5 +89,7 @@ npm run screenshots
 ```
 
 Tests use temporary databases, mocked Telegram and AI calls, and real HTTP requests. The screenshot script builds the UI, starts a disposable localhost instance with dev login, seeds two accounts and exercises editing, credential rejection, correction, undo, live updates and theme switching. It writes [light and dark PNGs](screenshots-review/) at 390 × 844 CSS pixels and 2× scale. Preview art and audio in the demo are local fixtures. See [design review](docs/REVIEW.md).
+
+Run `npm run screenshots -- --home` to check Inbox ordering and category filtering, then save 390 × 844 Inbox screenshots and Telegram Home mockups at 1× scale.
 
 Nunito and Fraunces are bundled locally via Fontsource. The character and scenery are SVG components. Regenerate PWA icons after artwork changes with `npx tsx scripts/icons.jsx`.

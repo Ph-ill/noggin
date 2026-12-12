@@ -56,6 +56,7 @@ import {
   LoaderCircle,
 } from "lucide-react";
 import { Buddy, Scene, Mini } from "./art";
+import { categories, inbox } from "../shared/inbox.js";
 import "./style.css";
 const Ctx = createContext(null);
 const useApp = () => useContext(Ctx);
@@ -260,7 +261,7 @@ function App() {
           {page === "now" ? (
             <Now />
           ) : page === "inbox" ? (
-            <InboxPage />
+            <InboxPage category={id} />
           ) : page === "find" ? (
             <Find />
           ) : page === "settings" ? (
@@ -623,7 +624,7 @@ function Badge({ item }) {
     </span>
   );
 }
-function Card({ x }) {
+function Card({ x, groupedByDay }) {
   const { user, path } = useApp();
   const sub = x.url
     ? new URL(x.url).hostname.replace(/^www\./, "")
@@ -653,8 +654,9 @@ function Card({ x }) {
         </small>
       </span>
       <time>
-        {dateOf(x.created, user.settings.timezone) ===
-        dateOf(Date.now(), user.settings.timezone)
+        {groupedByDay ||
+        dateOf(x.created, user.settings.timezone) ===
+          dateOf(Date.now(), user.settings.timezone)
           ? new Date(x.created)
               .toLocaleTimeString("en-US", {
                 timeZone: user.settings.timezone,
@@ -675,54 +677,60 @@ function Empty({ children = "A little room to breathe." }) {
     </div>
   );
 }
-function InboxPage() {
+const inboxViews = {
+  all: ["All", Layers, "purple"],
+  pinned: ["Pinned", Pin, "purple"],
+  archived: ["Archived", Archive, ""],
+};
+function InboxPage({ category }) {
   const { items, user } = useApp();
-  const [filter, select] = state("all");
-  const results = items.filter((x) =>
-    filter === "archived"
-      ? x.archived
-      : !x.archived &&
-        (filter === "all" ||
-          filter === x.kind ||
-          (filter === "pinned" && x.pinned)),
-  );
+  const { all, groups } = inbox(items);
+  const filters = new Map([
+    ["all", all],
+    ...groups,
+    ["pinned", all.filter((x) => x.pinned)],
+    ["archived", items.filter((x) => x.archived)],
+  ]);
+  const filter = filters.has(category) ? category : "all";
+  const results = filters.get(filter);
+  const day = new Intl.DateTimeFormat("en-US", {
+    timeZone: user.settings.timezone,
+    month: "short",
+    day: "numeric",
+    year: "numeric",
+  }).format;
+  const today = day(Date.now());
   return (
     <>
       <Top />
       <Title mode="book">Inbox</Title>
-      <div className="chips">
-        {Object.entries({
-          all: ["All"],
-          pinned: ["Pinned", Pin],
-          ...types,
-          archived: ["Archived", Archive],
-        }).map(([key, [label, Icon]]) => (
-          <button
-            key={key}
-            aria-pressed={key === filter}
-            onClick={() => select(key)}
-          >
-            <span>
-              {Icon && <Icon size={16} />}
-              {label}
-            </span>
-          </button>
-        ))}
+      <div className="chips" role="group" aria-label="Filter inbox">
+        {Array.from(filters, ([key, captures]) => {
+          const [name, Icon, color] = inboxViews[key] || types[key];
+          return (
+            <button
+              key={key}
+              className={color}
+              aria-pressed={key === filter}
+              onClick={() => go(key === "all" ? "inbox" : "inbox/" + key)}
+            >
+              <Icon size={16} />
+              {categories[key]?.[0] || name}
+              <span>{captures.length}</span>
+            </button>
+          );
+        })}
       </div>
       <div className="stack">
         {results.map((x, i) => (
           <React.Fragment key={x.id}>
-            {(!i ||
-              dateOf(x.created, user.settings.timezone) !==
-                dateOf(results[i - 1].created, user.settings.timezone)) && (
-              <h3>
-                {dateOf(x.created, user.settings.timezone) ===
-                dateOf(Date.now(), user.settings.timezone)
-                  ? "Today"
-                  : dateOf(x.created, user.settings.timezone)}
-              </h3>
+            {(!i || day(x.created) !== day(results[i - 1].created)) && (
+              <div className="sectionhead">
+                <h3>{day(x.created) === today ? "Today" : day(x.created)}</h3>
+                {!i && <small>Newest first</small>}
+              </div>
             )}
-            <Card x={x} />
+            <Card x={x} groupedByDay />
           </React.Fragment>
         ))}
       </div>
@@ -1199,7 +1207,8 @@ function Editor({ x }) {
 function Detail({ x }) {
   const { items, notify, user, patch, run, open, path } = useApp();
   const [edit, toggle] = state(false);
-  const back = path.split("/")[2] || "inbox";
+  const back = path.split("/").slice(2).join("/") || "inbox";
+  const parent = back.split("/")[0];
   async function copy(value) {
     try {
       await navigator.clipboard.writeText(value);
@@ -1218,7 +1227,7 @@ function Detail({ x }) {
   const note = ["note", "heard", "ai_snippet"].includes(x.kind);
   return (
     <>
-      <Top back={back} label={back[0].toUpperCase() + back.slice(1)}>
+      <Top back={back} label={parent[0].toUpperCase() + parent.slice(1)}>
         <div className="actions">
           <button
             aria-label="Pin"
