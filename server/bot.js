@@ -1,0 +1,273 @@
+import {kinds,local,sensitive} from './parse.js'
+import {ensure} from './service.js'
+const emoji=['🔗','🎬','🛒','🍝','📞','✅','🤖','📝','👂']
+const label=k=>emoji[kinds.indexOf(k)]+' '+(k==='ai_snippet'?'AI snippet':k[0].toUpperCase()+k.slice(1))
+const btn=(text,callback_data)=>({text,callback_data})
+const chunks=(array,n=2)=>Array.from({length:Math.ceil(array.length/n)},(_,i)=>array.slice(i*n,i*n+n))
+const escape=t=>t.replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;')
+const undo=t=>t?[[btn('↶ Undo','undo:'+t)]]:[]
+const commands={start:'Meet Noggin',now:'Focus on one thing',list:'Your lists',shop:'Shopping list',todo:'To-do list',find:'Search your captures',recent:'Open your inbox',login:'Open the app',settings:'Theme and gentle nudges',help:'How to use Noggin',users:'Manage friends (admins)'}
+const menus=Object.entries(commands).map(([command,description])=>({command,description}))
+const startCard=['🌱 Meet Noggin · 1 of 3\nSend a thought, a link, a photo or a voice note. I’ll sort it for you.',[[btn('Try it →','intro')]]]
+const menu=[[btn('☀️ One Thing','now'),btn('📥 Inbox','recent')],[btn('🛒 Shopping','shop'),btn('✅ To-do','todo')],[btn('🔍 Find','find'),btn('⚙️ Settings','settings')],[btn('Open Noggin ↗','login')]]
+const help='Send anything to save it. Try “milk, bread and eggs” or “call Sam”. Ask “Sam’s number” or “what should I do now?”\n\nReply to a saved note to edit it. Tap its type to change where it lives.'
+const controls=(id)=>[[btn('✓ Done','done:'+id),btn('Stuck','stuck:'+id),btn('Not now','skip:'+id)]]
+export function nudgeSlot(settings,date){
+ const {day,minute}=local(date,settings.timezone)
+ const minutes=t=>Number(t.slice(0,2))*60+Number(t.slice(3))
+ const start=minutes(settings.quietEnd),stop=minutes(settings.quietStart)
+ const span=(stop-start+1440)%1440||1440,elapsed=(minute-start+1440)%1440
+ if(!settings.nudges||elapsed>=span)return null
+ const index=Math.floor(elapsed*settings.nudges/span)
+ const offset=elapsed-Math.ceil(index*span/settings.nudges)
+ return {day,index,due:offset===Math.min(30,Math.floor(span/settings.nudges/2))}
+}
+export function createBot(service,env,call){
+ const send=(id,text,keyboard=[],extra={})=>call('sendMessage',{chat_id:id,text:text.slice(0,4096),reply_markup:{inline_keyboard:keyboard},link_preview_options:{is_disabled:true},...extra})
+ const notify=(ids,...args)=>Promise.allSettled(ids.map(id=>send(id,...args)))
+ service.events.on('budget',()=>void notify(service.admins,'Noggin reached this month’s estimated AI budget. Local sorting is on.'))
+ function listCard(s,type,page=0,token){
+ const shop=type==='shop',items=s.list(shop?'shopping':'todo')
+ const checked=x=>shop?x.checked:x.state==='done'
+ page=Math.max(0,Math.min(page,Math.ceil(items.length/10)-1))
+ const rows=items.slice(page*10,page*10+10).map(x=>[
+ btn((checked(x)?'☑ ':'◯ ')+(shop?x.text:x.title).slice(0,48),shop?'tick:'+x.item+':'+x.id+':'+page:'toggle:'+x.id+':'+page),
+ btn('↗','open:'+(x.item||x.id))])
+ const more=p=>'listpage:'+type+':'+p
+ if(items.length>10)rows.push([...(page?[btn('←',more(page-1))]:[]),...(page*10+10<items.length?[btn('→',more(page+1))]:[])])
+ rows.push([btn('＋ Add','add:'+type),btn('Clear ticked','clear:'+type)],...undo(token))
+ return [(shop?'🛒 Shopping':'✅ To-do')+' · '+items.filter(x=>!checked(x)).length+' left'+(items.length?'':'\nYour list is clear.'),rows]
+ }
+ function nowCard(s,token){
+ const x=s.list('todo').find(t=>t.state==='now')
+ const rows=[[btn('Choose a task','pile'),btn('You choose','choose')],...undo(token)]
+ if(!x)return ['☀️ A little breathing room. Pick a task or send me a new one.',rows]
+ const left=Math.ceil(((x.short?5:x.minutes)*60000+x.started-Date.now())/60000)
+ const steps=(x.tiny||[]).map((e,i)=>[btn((e.checked?'☑ ':'◯ ')+e.text,'step:'+x.id+':'+i)])
+ return ['☀️ One Thing\n\n'+x.title+'\n\n'+(left>0?(x.short?'Just start · ':'')+left+' min left':'Keep going?'),[...steps,...(left<=0?[[btn('Keep going','resume:'+x.id)]]:[]),...controls(x.id),...rows]]
+ }
+ const edit=(id,mid,text,rows)=>call('editMessageText',{chat_id:id,message_id:mid,text:text.slice(0,4096),reply_markup:{inline_keyboard:rows},link_preview_options:{is_disabled:true}})
+ async function show(s,id,type,mid,page=0,token){
+ const card=type==='now'?nowCard(s,token):listCard(s,type,page,token)
+ const old=s.bot(type)
+ if(!mid&&old?.mid){
+ try{await call('deleteMessage',{chat_id:id,message_id:old.mid})}catch{mid=old.mid}
+ }
+ const result=mid?await edit(id,mid,...card):await send(id,...card)
+ s.bot(type,{mid:mid||result.message_id,page,token,expires:Date.now()+600000,signature:JSON.stringify(card)})
+ }
+ async function refresh(id){
+ if(service.user(id)?.status!=='approved')return
+ const s=service.scoped(id)
+ for(const type of ['shop','todo','now']){
+ const live=s.bot(type)
+ if(!live)continue
+ const {mid,page,expires}=live,token=expires>Date.now()?live.token:null
+ const card=type==='now'?nowCard(s,token):listCard(s,type,page,token)
+ if(JSON.stringify(card)!==live.signature){
+ await edit(id,mid,...card)
+ s.bot(type,{...live,signature:JSON.stringify(card)})
+ }
+ }
+ }
+ const debounce=new Map()
+ service.events.on('change',id=>{
+ if(id.startsWith('dev-'))return
+ clearTimeout(debounce.get(id))
+ debounce.set(id,setTimeout(()=>refresh(id).catch(()=>{}),650).unref())
+ })
+ async function handle(update){
+ const cb=update.callback_query,m=cb?.message||update.message,from=cb?.from||m?.from
+ if(!m||m.chat.type!=='private'||String(m.chat.id)!==String(from?.id)||from.is_bot)return
+ const id=String(from.id),mid=cb?m.message_id:undefined
+ const say=(...args)=>send(id,...args)
+ const reply=(...args)=>mid?edit(id,mid,...args):say(...args)
+ const raw=(cb?'':m.text||m.caption||'').trim()
+ const [action,a,b,c]=cb?.data?.split(':')||[]
+ try{
+ if(cb)await call('answerCallbackQuery',{callback_query_id:cb.id}).catch(()=>{})
+ service.check(raw)
+ let u=service.user(id)
+ if(/^\/start\b/.test(raw)&&!u){
+ u=service.register(id,from.first_name||'Friend')
+ if(u.status==='pending')await notify(service.admins,'🌱 '+u.name+' ('+id+') wants to join Noggin.',[[btn('Approve','approve:'+id),btn('Decline','block:'+id)]])
+ }
+ if(u?.status!=='approved')return await say(!u?'Send /start to join Noggin.':u.status==='pending'?'Your request is with an admin. I’ll let you know when you’re in.':'This account isn’t connected. Please ask an admin.')
+ const s=service.scoped(id)
+ const cmd=raw.match(/^\/(\w+)(?:@\w+)?\b/i)?.[1]?.toLowerCase()
+ const arg=raw.replace(/^\/\S+\s*/,'')
+ const prompt=m.reply_to_message&&s.bot('reply'+m.reply_to_message.message_id)
+ const ask=async(text,target)=>{
+ const r=await say(text,[],{reply_markup:{force_reply:true,selective:true}})
+ s.bot('reply'+r.message_id,target)
+ }
+ async function detail(x,token,heading=''){
+ const key=x.id
+ const rows=[[btn(label(x.kind)+' · Change','fix:'+key),btn('✏️ Edit','edit:'+key)]]
+ if(x.kind==='recipe')rows.push([btn('＋ Ingredients to shopping','ingredients:'+key)])
+ if(x.url)rows.push([{text:'Open link ↗',url:x.url}])
+ if(x.file)rows.push([btn(x.file.audio?'▶ Play voice note':'View image','file:'+key)])
+ if(x.kind==='task')rows.push([btn('Focus now','nowtask:'+key),btn('Next','next:'+key),btn('Later','later:'+key)],...controls(key))
+ rows.push([btn(x.pinned?'Unpin':'Pin','pin:'+key),btn(x.archived?'Restore':'Archive','archive:'+key),btn('Delete','delete:'+key)],...undo(token))
+ if(s.bot('intro'))rows.push([btn('Open the app · 3 of 3','login')])
+ const text=x.kind==='shopping'?x.entries.map(e=>e.text).join(', '):x.kind==='recipe'?[x.title,...x.ingredients.map(e=>'• '+e),...x.steps].join('\n'):x.body
+ const r=await reply(label(x.kind)+(heading?' · '+heading:'')+'\n\n'+text.slice(0,3900),rows)
+ s.bot('reply'+(mid||r.message_id),{key})
+ }
+ async function results(query,page=0){
+ const all=await s.items(query)
+ const rows=all.slice(page*8,page*8+8).map(x=>[btn(emoji[kinds.indexOf(x.kind)]+' '+x.title.slice(0,50),'open:'+x.id)])
+ const nav=[]
+ if(page)nav.push(btn('←','page:'+(page-1)))
+ if(all.length>page*8+8)nav.push(btn('→','page:'+(page+1)))
+ if(nav.length)rows.push(nav)
+ rows.push([btn('🔍 Find','find'),btn('Lists','list')])
+ const r=await reply(all.length?(query?'🔍 Found '+all.length:'📥 Inbox'):'Nothing here yet. Try a different word.',rows)
+ s.bot('search'+(mid||r.message_id),query)
+ }
+ const op=action||cmd
+ if(op==='start')return await reply(...startCard)
+ if(op==='intro'){s.bot('intro',true);return await reply('✍️ Try it · 2 of 3\nSend me something like “buy oat milk”. I’ll keep it in your inbox.',[[btn('Open the app · 3 of 3','login')]])}
+ if(op==='login'){
+ s.bot('intro',false)
+ const url=(env.PUBLIC_BASE_URL||'http://localhost:8080').replace(/\/$/,'')+'/auth/magic?token='+service.issue(id,'magic')
+ return await say('🌱 Your private Noggin link works once for 15 minutes. Please keep it to yourself.',[[{text:'Open Noggin ↗',url}]])
+ }
+ if(op==='help')return await reply(help,menu)
+ if(op==='users'){
+ const users=service.users(id)
+ return await reply('Noggin friends\n'+users.map(x=>x.name+' · '+x.status).join('\n'),users.filter(x=>!service.admins.includes(x.id)).map(x=>[btn(x.name+' · Approve','approve:'+x.id),btn('Block','block:'+x.id)]))
+ }
+ if(['approve','block'].includes(action)){
+ service.moderate(id,a,action==='approve'?'approved':'blocked')
+ if(action==='approve')await send(a,...startCard)
+ return await reply(action==='approve'?'Welcome sent 🌱':'Access closed.',[[btn('Manage friends','users')]])
+ }
+ if(action==='tz'||action==='quiet')return await ask(action==='tz'?'Reply with your timezone, e.g. America/Chicago.':'Reply with quiet hours, e.g. 21:00 08:00.',{setting:action})
+ if(op==='settings'||action==='set'||prompt?.setting){
+ let g=u.settings
+ if(action==='set')g=s.settings({[a]:a==='nudges'?Number(b):b}).settings
+ if(prompt?.setting)g=s.settings(prompt.setting==='tz'?{timezone:raw}:{quietStart:raw.split(/\s+/)[0],quietEnd:raw.split(/\s+/)[1]||''}).settings
+ return await reply('⚙️ Noggin · connected\nTheme · '+g.theme+'\nNudges per day · '+(g.nudges||'off')+'\nQuiet · '+g.quietStart+' – '+g.quietEnd+'\n'+g.timezone,[['system','light','dark'].map(x=>btn(x,'set:theme:'+x)),[0,1,3,5].map(x=>btn(x?x+'/day':'Off','set:nudges:'+x)),[btn('Quiet hours','quiet'),btn('Timezone','tz')],[btn('Open app','login')]])
+ }
+ if(action==='undo'){s.undo(a);return await reply('Undone 🌱',menu)}
+ if(action==='add')return await ask('Reply with '+(a==='shop'?'groceries separated by commas.':'one thing to do.'),{kind:a==='shop'?'shopping':'task'})
+ if(action==='listpage')return await show(s,id,a,mid,+b)
+ if(['tick','toggle','clear'].includes(action)){
+ const type=action==='clear'?a:action==='tick'?'shop':'todo'
+ const r=action==='clear'?s.clear(a==='shop'?'shopping':'todo'):await s.patch(a,action==='tick'?{entry:b}:{action:'toggle'})
+ return await show(s,id,type,mid,Number(c||b||0),r.undo)
+ }
+ if(action==='open')return await detail(s.get(a))
+ if(action==='edit'){
+ const x=s.get(a)
+ for(let i=0;i<x.body.length;i+=3500){
+ const r=await say('<pre>'+escape(x.body.slice(i,i+3500))+'</pre>\nSend the new version as a reply.',[],{parse_mode:'HTML'})
+ s.bot('reply'+r.message_id,{key:a})
+ }
+ return
+ }
+ if(action==='file'){
+ const file=s.attachment(a)
+ return await call(file.audio?'sendAudio':'sendPhoto',{chat_id:id,file})
+ }
+ if(action==='fix'){
+ s.get(a)
+ return await reply('Where should this go?',chunks(kinds.map(k=>btn(label(k),'kind:'+a+':'+k))))
+ }
+ if(action==='delete'){const r=s.remove(a);return await reply('Removed.',undo(r.undo))}
+ if(['kind','pin','archive','ingredients','next','later'].includes(action)||prompt?.key&&raw&&!cb){
+ const x=s.get(a||prompt.key)
+ const r=await s.patch(x.id,action==='kind'?{kind:b}:action==='pin'?{pinned:!x.pinned}:action==='archive'?{archived:!x.archived}:action?{action}:{body:raw})
+ return await detail(r.item,r.undo,'Updated')
+ }
+ if(action==='pile'){
+ const rows=s.list('todo').filter(x=>x.state!=='done').map(x=>[btn(x.state+' · '+x.title.slice(0,44),'nowtask:'+x.id)])
+ return await reply('Take your pick',rows.concat([[btn('You choose','choose')]]))
+ }
+ if(action==='snooze'){
+ s.get(a);s.bot('snooze',Date.now()+30*60000)
+ return await reply('Let’s come back to it in a bit 🌱',[[btn('One Thing','now')]])
+ }
+ if(['choose','nowtask','done','skip','stuck','step','resume'].includes(action)){
+ const result=action==='choose'?await s.choose():await s.patch(a,action==='step'?{step:+b}:{action:action==='nowtask'?'now':action})
+ return await show(s,id,'now',mid,0,result.undo)
+ }
+ if(action==='page')return await results(s.bot('search'+mid)||'',+a)
+ if(op==='find'&&!arg)return await ask('What are you looking for?',{find:true})
+ if(op==='recent'||op==='find'||prompt?.find)return await results(op==='recent'?'':arg)
+ if(op==='list')return await reply('Your lists',menu.slice(1,2))
+ if(['now','shop','todo'].includes(op))return await show(s,id,op,mid)
+ if(cmd||cb)return await reply(help,menu)
+ const media=m.voice||m.audio||m.photo?.at(-1)||m.document
+ if(!media&&!m.forward_origin&&!prompt){
+ if(/^(?:what.*(?:do|focus|next|now)|one thing)[? ]*$/i.test(raw))return await show(s,id,'now')
+ if(/^(?:what|show|open|my|shopping|grocery|to-?do).*\blist\b/i.test(raw))return await show(s,id,/to.?do/i.test(raw)?'todo':'shop')
+ if(/^(?:find |search |show me |what[’'s ]|where |links? from |that .+ recipe)|[’']s (number|phone|email)|\?$/i.test(raw))return await results(raw)
+ }
+ let buffer
+ if(media){ensure(media.file_size<=20971520,'Please send a file under 20 MB.');buffer=await call('download',{file_id:media.file_id})}
+ const r=await s.capture({body:raw,kind:prompt?.kind},buffer)
+ return await detail(r.item,r.undo,r.item.kind==='shopping'?'Added to shopping':'Saved')
+ }catch(err){
+ if(err.status===422&&!cb)await call('deleteMessage',{chat_id:id,message_id:m.message_id}).catch(()=>{})
+ await say(err.public?err.message:'I couldn’t do that just now. Please try again or send /help.').catch(()=>{})
+ }
+ }
+ async function tick(date=new Date()){
+ for(const id of service.recipients()){
+ if(id.startsWith('dev-'))continue
+ try{
+ const s=service.scoped(id),slot=nudgeSlot(s.me().settings,date)
+ if(s.bot('now'))await refresh(id)
+ if(!slot)continue
+ const last=s.bot('last'),snooze=s.bot('snooze')
+ if(snooze?snooze>date.getTime():!slot.due||last===slot.day+slot.index)continue
+ const x=s.list('todo').find(t=>t.state==='now')
+ if(!x)continue
+ s.bot('last',slot.day+slot.index);s.bot('snooze',0)
+ await send(id,'🌱 A little space for “'+x.title+'”?',[[btn('Done','done:'+x.id),btn('Stuck','stuck:'+x.id),btn('Snooze','snooze:'+x.id)]])
+ }catch{}
+ }
+ }
+ return {handle,tick,refresh}
+}
+export async function poll(service,env){
+ const token=env.TELEGRAM_BOT_TOKEN
+ if(!token){console.info('Telegram disabled. Set TELEGRAM_BOT_TOKEN to start the bot.');return}
+ const base='https://api.telegram.org/bot'+token+'/'
+ async function call(method,params){
+ const signal=AbortSignal.timeout(40000)
+ if(method==='download'){
+ const file=await call('getFile',params)
+ const response=await fetch('https://api.telegram.org/file/bot'+token+'/'+file.file_path,{signal})
+ if(!response.ok)throw Error()
+ return Buffer.from(await response.arrayBuffer())
+ }
+ let body,headers={}
+ if(params.file){
+ const f=params.file
+ body=new FormData();body.append('chat_id',params.chat_id)
+ body.append(f.audio?'audio':'photo',new Blob([f.buffer],{type:f.mime}),'capture.'+f.ext)
+ }else{body=JSON.stringify(params);headers['content-type']='application/json'}
+ const r=await (await fetch(base+method,{method:'POST',headers,body,signal})).json()
+ if(!r.ok){
+ if(method==='editMessageText'&&r.description?.includes('not modified'))return true
+ throw Error()
+ }
+ return r.result
+ }
+ const bot=createBot(service,env,call)
+ setInterval(()=>bot.tick().catch(()=>{}),60000)
+ let offset=0,registered=false
+ console.info('Starting Noggin Telegram polling.')
+ for(;;)try{
+ if(!registered){
+ await call('setMyCommands',{commands:menus.slice(0,-1)})
+ for(const id of service.admins)await call('setMyCommands',{scope:{type:'chat',chat_id:id},commands:menus}).catch(()=>{})
+ registered=true
+ }
+ const batch=await call('getUpdates',{offset,timeout:25,allowed_updates:['message','callback_query']})
+ for(const update of batch){await bot.handle(update);offset=update.update_id+1}
+ }catch{console.warn('Telegram unavailable. Retrying shortly.');await new Promise(resolve=>setTimeout(resolve,5000))}
+}
