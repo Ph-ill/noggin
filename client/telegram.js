@@ -66,6 +66,8 @@ export function applyPalette(params) {
 
 export function haptic(success = false) {
   try {
+    if (!telegram?.HapticFeedback)
+      return navigator.vibrate?.(success ? [25, 35, 50] : 16);
     if (success) telegram?.HapticFeedback?.notificationOccurred("success");
     else telegram?.HapticFeedback?.selectionChanged();
   } catch {

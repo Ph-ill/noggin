@@ -1,0 +1,256 @@
+.maker h2 {
+  margin: 0 40px 22px 0;
+}
+.widgettypes {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.widgettypes button {
+  border: 1px solid var(--line);
+  background: var(--bg);
+  border-radius: 18px;
+  padding: 0 8px;
+  flex: auto;
+  font-size: 14px;
+}
+.widgettypes [aria-pressed="true"],
+.widget-poll [aria-pressed="true"] {
+  color: var(--primary);
+  background: var(--lav);
+  border-color: var(--primary);
+}
+.maker label,
+.fields label {
+  display: block;
+  font-size: 14px;
+  font-weight: 850;
+  margin-top: 14px;
+}
+.maker input,
+.maker textarea,
+.fields textarea {
+  display: block;
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  width: 100%;
+  margin-top: 5px;
+  min-height: 48px;
+  padding: 12px;
+  background: var(--bg);
+  font-size: 16px;
+}
+.maker .segment button {
+  text-transform: none;
+}
+.fields form {
+  padding-bottom: 14px;
+}
+.fields button {
+  width: 100%;
+}
+.widget {
+  overflow-wrap: anywhere;
+}
+.widgethead {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--muted);
+  font-weight: 800;
+}
+.widgethead .badge {
+  width: 38px;
+  height: 38px;
+  border-radius: 14px;
+}
+.widget .time {
+  margin-bottom: 14px;
+}
+.widget h3 {
+  margin: 18px 2px 9px;
+}
+.widget .search {
+  border-radius: 0;
+  padding: 0;
+  display: flex;
+}
+.widget .rows .tick {
+  min-height: 52px;
+  padding-block: 6px;
+}
+.item .widget-checklist + .footactions,
+.item .widget-packing + .footactions {
+  margin-top: 40px;
+}
+.widget .tick[aria-checked="true"] svg,
+.tally b,
+.reveal {
+  animation: pop 0.32s cubic-bezier(0.2, 1.55, 0.35, 1);
+}
+.widget .track div {
+  transition: width 0.28s ease-out;
+}
+.artifactlist .itemrow > svg {
+  color: var(--muted);
+}
+.artifactlist .primary {
+  margin: 4px 0 22px;
+}
+.counter {
+  padding: 16px 18px;
+}
+.counter .row {
+  padding: 0;
+  gap: 10px;
+  font-size: 18px;
+  font-weight: 850;
+}
+.counter button {
+  flex: none;
+  background: var(--soft);
+  border: none;
+  color: var(--primary);
+}
+.counter button:last-child {
+  background: var(--button, var(--primary));
+  color: var(--on);
+}
+.tally {
+  color: var(--muted);
+  font-size: 14px;
+  font-weight: 750;
+  font-variant-numeric: tabular-nums;
+}
+.tally b {
+  display: inline-block;
+  font-size: 23px;
+  color: var(--ink);
+}
+.counter .track {
+  margin: 12px 0 0;
+}
+.counter:nth-child(3n + 1) .track div {
+  background: linear-gradient(90deg, #4b9b7c, #8ac4a1);
+}
+.counter:nth-child(3n + 2) .track div {
+  background: linear-gradient(90deg, #e78c58, #f4c87a);
+}
+.gridscroll {
+  overflow: auto;
+}
+.gridscroll table {
+  border-collapse: collapse;
+  width: 100%;
+  text-align: left;
+  font-size: 15px;
+}
+.gridscroll :is(th, td) {
+  padding: 12px 8px;
+  min-width: 73px;
+  max-width: 180px;
+}
+.gridscroll th {
+  background: var(--soft);
+  color: var(--muted);
+  font-size: 13px;
+}
+.gridscroll td {
+  border-top: 1px solid var(--line);
+}
+.gridscroll :is(th, td):first-child {
+  padding: 0;
+  min-width: 48px;
+  width: 48px;
+}
+.gridscroll td:nth-child(2) {
+  font-weight: 900;
+}
+.gridscroll button {
+  width: 48px;
+  color: var(--muted);
+  min-height: 68px;
+}
+.winner {
+  background: var(--lav);
+}
+.winner button {
+  color: var(--primary);
+}
+.choice {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 26px;
+  font-weight: 850;
+  font-size: 18px;
+}
+.ritual {
+  text-align: center;
+  padding: 20px;
+}
+.ritual h2 {
+  font-size: 26px;
+}
+.dial {
+  position: relative;
+  margin: 12px auto;
+  width: min(164px, 100%);
+}
+.dial circle {
+  fill: none;
+  stroke: var(--lav);
+  stroke-width: 8;
+}
+.dial circle + circle {
+  stroke: var(--primary);
+  stroke-linecap: round;
+  transform: rotate(-90deg);
+  transform-origin: center;
+  transition: stroke-dashoffset 0.85s linear;
+}
+.dial div {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  align-content: center;
+  font: 600 40px Fraunces;
+  letter-spacing: -1.5px;
+  font-variant-numeric: tabular-nums;
+}
+.dial .hours {
+  font-size: 30px;
+}
+.dial small {
+  font: 750 14px Nunito;
+  letter-spacing: 0;
+}
+.ritual .pair {
+  margin-top: 18px;
+}
+.ritual .primary {
+  margin: 0;
+  font-size: 16px;
+}
+.ritualtools {
+  padding-block: 4px;
+  color: var(--muted);
+  font-size: 15px;
+}
+.upnext {
+  padding: 6px 16px;
+  border-left: 4px solid var(--lav);
+}
+.item .widget-routine + .footactions {
+  margin-top: 10px;
+}
+@media (max-width: 360px) {
+  .ritual {
+    padding-inline: 14px;
+  }
+  .ritual .pair button {
+    padding: 8px;
+    gap: 4px;
+  }
+}

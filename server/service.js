@@ -15,9 +15,20 @@ import { EventEmitter } from "node:events";
 import { randomBytes, createHmac, createHash } from "node:crypto";
 import { fileTypeFromBuffer } from "file-type";
 import { z } from "zod";
-import { kinds, sensitive, local, inPeriod } from "./parse.js";
-import { defaults as defaultCategories } from "../shared/inbox.js";
+import { canMove, defaults as defaultCategories } from "../shared/inbox.js";
 import { categoryActions, findCategory, validLocation } from "./categories.js";
+import {
+  artifactIntent,
+  creationSchema,
+  mutationSchema,
+  draft,
+  fromText,
+  wantsPin,
+  artifactFields,
+  localEdit,
+  applyOperation,
+} from "./artifacts.js";
+import { captureKinds, sensitive, local, inPeriod } from "./parse.js";
 import { provider, preview } from "./providers.js";
 
 export function ensure(
@@ -69,7 +80,7 @@ const patchSchema = z
   .object({
     ...assignment.shape,
     body: value,
-    kind: z.enum(kinds),
+    kind: z.enum(captureKinds),
     pinned: z.boolean(),
     archived: z.boolean(),
     minutes: z.number().int().min(1).max(1440),
@@ -243,7 +254,20 @@ export function createService(env, options = {}) {
       const row = statement(
         "SELECT tree FROM category_config WHERE user_id=?",
       ).get(id);
-      return row ? JSON.parse(row.tree) : structuredClone(defaultCategories);
+      if (!row) return structuredClone(defaultCategories);
+      const tree = JSON.parse(row.tree);
+      // Accounts customized before artifacts have only the original built-ins.
+      if (!tree.some((c) => c.id === "artifact")) {
+        const artifact = structuredClone(
+          defaultCategories.find((c) => c.id === "artifact"),
+        );
+        // A user may already have named a different category Artifacts.
+        const names = new Set(tree.map((c) => c.name.toLowerCase()));
+        for (let i = 2; names.has(artifact.name.toLowerCase()); i++)
+          artifact.name = "Artifacts " + i;
+        tree.push(artifact);
+      }
+      return tree;
     }
     function destination(data, old) {
       const { categoryId, subcategoryId } = assignment.parse(data);
@@ -268,7 +292,7 @@ export function createService(env, options = {}) {
       return target;
     }
     // Synchronous unit of work. Only changed documents go in the short-lived undo record.
-    function change(fn, undoId) {
+    function change(fn, undoId, fallback) {
       me();
       const before = new Map(rows().map((x) => [x.id, x]));
       const map = structuredClone(before);
@@ -329,6 +353,16 @@ export function createService(env, options = {}) {
         )
           scheduleCleanup(expires);
         events.emit("change", id);
+        for (const { key, prev } of changes) {
+          if ((map.get(key) || prev)?.kind === "artifact")
+            events.emit(
+              "artifact",
+              id,
+              key,
+              undoId ? undefined : undo,
+              fallback,
+            );
+        }
         return { item, undo: !undoId && changes.length ? undo : undefined };
       } catch (error) {
         if (db.isTransaction) db.exec("ROLLBACK");
@@ -347,14 +381,95 @@ export function createService(env, options = {}) {
       ...(fields.entries ? { entries: entries(fields.entries) } : {}),
       ...(fields.kind === "task" ? { state: "next" } : {}),
     });
-    async function capture(input, buffer) {
+    async function createArtifact(input) {
+      me();
+      const { categoryId, subcategoryId, ...payload } = input ?? {};
+      const data = creationSchema.parse(payload);
+      const location = { categoryId, subcategoryId, kind: "artifact" };
+      // Validate before generation and recheck after any provider call.
+      destination(location);
+      let widget = data.artifact,
+        fallback = false,
+        pinned = data.pinned || false;
+      if (data.description) {
+        check(data.description);
+        pinned = wantsPin(data.description);
+        widget = await ai.artifact(data.description);
+        if (!widget) {
+          widget = fromText(data.description, "checklist", true);
+          fallback = true;
+        }
+      } else if (!widget) {
+        check(data.title + "\n" + (data.items || ""));
+        widget = draft(data.type, data.title, data.items);
+      }
+      const fields = artifactFields(widget, undefined, check);
+      const item = make(fields.body, {
+        ...fields,
+        pinned,
+        ...destination(location),
+      });
+      if (options.created) item.created = options.created(rows().length);
+      return {
+        ...change(
+          (map) => {
+            map.set(item.id, item);
+            return item;
+          },
+          undefined,
+          fallback,
+        ),
+        fallback,
+      };
+    }
+    async function mutateArtifact(key, input, revision) {
+      const x = get(key);
+      ensure(x.kind === "artifact", "Couldn’t find that artifact.", 404);
+      const data = mutationSchema.parse(input);
+      let operations = data.operations || [data];
+      if (data.instruction) {
+        check(data.instruction);
+        const aiEdit = await ai.edit(x.artifact, data.instruction);
+        const edit = aiEdit || localEdit(x.artifact, data.instruction);
+        ensure(edit, "Try “add book van” or “rename to Big Move”.");
+        const patch = mutationSchema.parse(edit);
+        operations = patch.operations || [patch];
+      }
+      return change((map) => {
+        const item = found(map.get(key));
+        ensure(
+          item.revision === x.revision &&
+            (revision === undefined || revision === item.revision),
+          "This changed while you were editing. Try again.",
+          409,
+        );
+        for (const operation of operations)
+          applyOperation(item.artifact, item.progress, operation, ensure);
+        return Object.assign(
+          item,
+          artifactFields(item.artifact, item.progress, check),
+        );
+      });
+    }
+    async function capture(input, buffer, detect = true) {
       let { body = "", kind } = input;
       me();
       z.string().max(20000).parse(body);
       body = body.trim();
-      if (kind !== undefined) z.enum(kinds).parse(kind);
+      if (kind !== undefined) z.enum(captureKinds).parse(kind);
       check(body);
       const target = destination(input);
+      if (
+        target?.kind === "artifact" ||
+        (detect && !buffer && !kind && !target && artifactIntent(body))
+      ) {
+        ensure(!buffer && detect, "Use the artifact creator.");
+        return createArtifact({
+          description: body,
+          categoryId: input.categoryId,
+          subcategoryId: input.subcategoryId,
+        });
+      }
       let file,
         bytes = buffer;
       if (buffer) {
@@ -408,10 +523,19 @@ export function createService(env, options = {}) {
     async function patch(key, input) {
       const data = patchSchema.parse(input);
       const old = get(key);
+      if (old.kind === "artifact") {
+        ensure(
+          Object.keys(data).every((k) =>
+            ["archived", "pinned", "categoryId", "subcategoryId"].includes(k),
+          ),
+          "Please use the artifact controls.",
+        );
+      }
       const body = data.body ?? old.body;
       check(body);
       const target = destination(data, old);
       const kind = target?.kind ?? data.kind ?? old.kind;
+      ensure(canMove(old, { kind }), "Artifacts need an artifact category.");
       const fresh =
         kind !== old.kind || (data.body && body !== old.body)
           ? make(body, await ai.classify(body, kind), old.file)
@@ -528,6 +652,8 @@ export function createService(env, options = {}) {
       me,
       get,
       capture,
+      createArtifact,
+      mutateArtifact,
       patch,
       list,
       settings(input) {

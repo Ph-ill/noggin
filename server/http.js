@@ -174,6 +174,18 @@ export function createApp(service, env) {
       .status(201)
       .json(await req.scope.capture(req.body || {}, req.file?.buffer)),
   );
+  api.post("/artifacts", async (req, res) =>
+    res.status(201).json(await req.scope.createArtifact(req.body)),
+  );
+  api.post("/items/:id/actions", async (req, res) =>
+    res.json(
+      await req.scope.mutateArtifact(
+        req.params.id,
+        req.body,
+        req.get("If-Match"),
+      ),
+    ),
+  );
   api.get("/items/:id", (req, res) => res.json(req.scope.get(req.params.id)));
   api.patch("/items/:id", async (req, res) =>
     res.json(await req.scope.patch(req.params.id, req.body)),

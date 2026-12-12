@@ -71,6 +71,8 @@ import {
   haptic,
 } from "./telegram.js";
 import "./style.css";
+import { ArtifactView, ArtifactSheet, artifactType } from "./artifacts";
+import { summary } from "../shared/artifacts.js";
 const Ctx = createContext(null);
 const useApp = () => useContext(Ctx);
 const bot = "https://t.me/N0gginbot";
@@ -86,11 +88,13 @@ const types = {
   ai_snippet: ["AI snippet", Sparkles, "purple"],
 };
 const type = (x) =>
-  x.file && x.kind === "note"
-    ? x.file.audio
-      ? ["Voice note", AudioLines, "pink"]
-      : ["Photo", Image, "blue"]
-    : types[x.kind];
+  x.artifact
+    ? artifactType(x.artifact)
+    : x.file && x.kind === "note"
+      ? x.file.audio
+        ? ["Voice note", AudioLines, "pink"]
+        : ["Photo", Image, "blue"]
+      : types[x.kind];
 const endpoint = (x) => "/api/v1/items/" + x.id + "/attachment";
 const dateOf = (x, timezone) =>
   new Date(x).toLocaleDateString("en-US", {
@@ -99,6 +103,8 @@ const dateOf = (x, timezone) =>
     timeZone: timezone,
   });
 const params = new URLSearchParams(location.search);
+const launchArtifact = params.get("artifact");
+
 const route = () => location.hash.slice(1) || "now";
 function go(path) {
   location.hash = path;
@@ -112,11 +118,16 @@ function parentView(path) {
   if (page === "inbox" && id) return parent.length ? "inbox/" + id : "inbox";
   if (page === "todo" || page === "shopping") return "lists";
 }
-async function api(path, method = "GET", data) {
+async function api(path, method = "GET", data, revision) {
   const form = data instanceof FormData;
   const res = await fetch("/api/v1/" + path, {
     method,
-    headers: form ? {} : { "Content-Type": "application/json" },
+    headers: form
+      ? {}
+      : {
+          "Content-Type": "application/json",
+          ...(revision && { "If-Match": revision }),
+        },
     body: form ? data : JSON.stringify(data),
   });
   const json = await res.json();
@@ -266,14 +277,15 @@ function App() {
   }, [user?.id, path, sheet]);
   useDelay(() => notify(null), [toast], 6500);
   useDelay(() => celebrate(false), [yay], 1750);
-  async function run(path, method, data, message, done) {
+  async function run(path, method, data, message, done, revision) {
     try {
-      const result = await api(path, method, data);
+      const result = await api(path, method, data, revision);
       if (done) {
         celebrate(true);
         if (telegram) haptic(true);
         else navigator.vibrate?.([35, 40, 65]);
       } else if (
+        path.endsWith("/actions") ||
         data?.entry ||
         data?.step !== undefined ||
         data?.action === "toggle" ||
@@ -390,7 +402,12 @@ function App() {
         </nav>
         {sheet && (
           <Sheet>
-            {sheet === "capture" ? (
+            {sheet.artifactLocation || sheet.artifactEdit ? (
+              <ArtifactEditor
+                id={sheet.artifactEdit}
+                location={sheet.artifactLocation}
+              />
+            ) : sheet === "capture" ? (
               <Capture />
             ) : sheet.edit ? (
               <CategoryEditor
@@ -739,19 +756,21 @@ function Badge({ item }) {
 function Card({ x, groupedByDay }) {
   const { user, path, tree } = useApp();
   const folder = locationOf(tree, x);
-  const sub = x.url
-    ? new URL(x.url).hostname.replace(/^www\./, "")
-    : x.kind === "contact"
-      ? x.phone || x.email
-      : x.kind === "recipe"
-        ? x.ingredients.length + " ingredients"
-        : x.kind === "shopping"
-          ? x.entries.length + " items"
-          : x.kind === "task"
-            ? x.state === "done"
-              ? "Done"
-              : x.minutes + " min"
-            : null;
+  const sub = x.artifact
+    ? summary(x.artifact, x.progress)
+    : x.url
+      ? new URL(x.url).hostname.replace(/^www\./, "")
+      : x.kind === "contact"
+        ? x.phone || x.email
+        : x.kind === "recipe"
+          ? x.ingredients.length + " ingredients"
+          : x.kind === "shopping"
+            ? x.entries.length + " items"
+            : x.kind === "task"
+              ? x.state === "done"
+                ? "Done"
+                : x.minutes + " min"
+              : null;
   return (
     <button
       className="card itemrow"
@@ -771,19 +790,23 @@ function Card({ x, groupedByDay }) {
           {sub && " · " + sub}
         </small>
       </span>
-      <time>
-        {groupedByDay ||
-        dateOf(x.created, user.settings.timezone) ===
-          dateOf(Date.now(), user.settings.timezone)
-          ? new Date(x.created)
-              .toLocaleTimeString("en-US", {
-                timeZone: user.settings.timezone,
-                hour: "numeric",
-                minute: "2-digit",
-              })
-              .toLowerCase()
-          : dateOf(x.created, user.settings.timezone)}
-      </time>
+      {x.artifact && path.split("/")[1] === x.categoryId ? (
+        <ChevronRight size={18} aria-hidden="true" />
+      ) : (
+        <time>
+          {groupedByDay ||
+          dateOf(x.created, user.settings.timezone) ===
+            dateOf(Date.now(), user.settings.timezone)
+            ? new Date(x.created)
+                .toLocaleTimeString("en-US", {
+                  timeZone: user.settings.timezone,
+                  hour: "numeric",
+                  minute: "2-digit",
+                })
+                .toLowerCase()
+            : dateOf(x.created, user.settings.timezone)}
+        </time>
+      )}
     </button>
   );
 }
@@ -801,7 +824,7 @@ const inboxViews = {
   archived: ["Archived", Archive, ""],
 };
 function InboxPage({ category, subcategory }) {
-  const { items, user, tree } = useApp();
+  const { items, user, tree, open } = useApp();
   const { all, groups } = inbox(items, tree);
   const filters = new Map([
     ["all", all],
@@ -838,6 +861,61 @@ function InboxPage({ category, subcategory }) {
     year: "numeric",
   }).format;
   const today = day(Date.now());
+  const subchips = !!children.length && (
+    <div
+      className="chips subchips"
+      style={{ "--accent": parent.color }}
+      role="group"
+      aria-label="Filter subcategories"
+    >
+      {children.map((c) => (
+        <button
+          key={c.id}
+          ref={c === child ? selectedChild : null}
+          aria-pressed={c === child}
+          onClick={() =>
+            go("inbox/" + filter + (c === child ? "" : "/" + c.id))
+          }
+        >
+          <i aria-hidden="true" style={{ "--accent": c.color }}>
+            {c.emoji}
+          </i>
+          {c.name}
+          <span>{captures.filter((x) => x.subcategoryId === c.id).length}</span>
+        </button>
+      ))}
+    </div>
+  );
+  if (parent?.kind === "artifact")
+    return (
+      <div className="artifactlist">
+        <Top back="inbox" label="Inbox" />
+        <Title mode="happy">{parent.name}</Title>
+        {subchips}
+        <button
+          className="primary"
+          onClick={() =>
+            open({
+              artifactLocation: {
+                categoryId: parent.id,
+                subcategoryId: child?.id,
+              },
+            })
+          }
+        >
+          <Plus size={21} />
+          New artifact
+        </button>
+        <div className="stack">
+          {results.map((x) => (
+            <Card x={x} key={x.id} />
+          ))}
+        </div>
+        {!results.length && (
+          <Empty>Try a packing list, a routine or a little poll.</Empty>
+        )}
+      </div>
+    );
   return (
     <>
       <Top />
@@ -867,33 +945,7 @@ function InboxPage({ category, subcategory }) {
           );
         })}
       </div>
-      {!!children.length && (
-        <div
-          className="chips subchips"
-          style={{ "--accent": parent.color }}
-          role="group"
-          aria-label="Filter subcategories"
-        >
-          {children.map((c) => (
-            <button
-              key={c.id}
-              ref={c === child ? selectedChild : null}
-              aria-pressed={c === child}
-              onClick={() =>
-                go("inbox/" + filter + (c === child ? "" : "/" + c.id))
-              }
-            >
-              <i aria-hidden="true" style={{ "--accent": c.color }}>
-                {c.emoji}
-              </i>
-              {c.name}
-              <span>
-                {captures.filter((x) => x.subcategoryId === c.id).length}
-              </span>
-            </button>
-          ))}
-        </div>
-      )}
+      {subchips}
       <div className="stack">
         {results.map((x, i) => (
           <React.Fragment key={x.id}>
@@ -1146,6 +1198,36 @@ function Sheet({ children }) {
     </dialog>
   );
 }
+function ArtifactEditor({ id, location }) {
+  const { items, close, refresh, notify, path } = useApp();
+  const x = items.find((item) => item.id === id);
+  if (id && !x) return <p>That artifact is no longer here.</p>;
+  return (
+    <ArtifactSheet
+      x={x}
+      save={async (data) => {
+        const r = await api(
+          id ? "items/" + id + "/actions" : "artifacts",
+          "POST",
+          { ...data, ...location },
+          x?.revision,
+        );
+        haptic(true);
+        close();
+        notify({
+          message: r.fallback
+            ? "I made a simple checklist locally."
+            : id
+              ? "Changes saved"
+              : "Artifact saved",
+          undo: r.undo,
+        });
+        await refresh();
+        if (!id) go("item/" + r.item.id + "/" + path);
+      }}
+    />
+  );
+}
 function Capture() {
   const { share, close, notify, refresh, tree } = useApp();
   const [text, set] = state(share?.body || ""),
@@ -1205,12 +1287,15 @@ function Capture() {
       haptic(true);
       const x = r.item;
       notify({
-        message: "Saved in " + (locationOf(tree, x).path || type(x)[0]),
+        message: r.fallback
+          ? "I made a simple checklist locally."
+          : "Saved in " + (locationOf(tree, x).path || type(x)[0]),
         fix: x.id,
         undo: r.undo,
       });
       close();
       await refresh();
+      if (x.artifact) go("item/" + x.id + "/inbox/artifact");
     } catch (e) {
       saving(false);
       warn(e.message);
@@ -1405,7 +1490,13 @@ function Detail({ x }) {
   const note = ["note", "heard", "ai_snippet"].includes(x.kind);
   return (
     <>
-      <Top back={back} label={parent[0].toUpperCase() + parent.slice(1)}>
+      <Top
+        back={back}
+        label={
+          tree.find((c) => c.id === back.split("/")[1] && c.kind === "artifact")
+            ?.name ?? parent[0].toUpperCase() + parent.slice(1)
+        }
+      >
         <div className="actions">
           <button
             aria-label="Pin"
@@ -1421,14 +1512,18 @@ function Detail({ x }) {
           </button>
         </div>
       </Top>
-      <div className="detailhead">
-        <button onClick={() => open(x.id)}>
-          <Badge item={x} />
-          {type(x)[0]}
-          <ChevronDown size={17} />
-        </button>
-        <time>{dateOf(x.created, user.settings.timezone)}</time>
-      </div>
+      {x.artifact ? (
+        <ArtifactView key={x.id} x={x} run={run} Tick={Tick} />
+      ) : (
+        <div className="detailhead">
+          <button onClick={() => open(x.id)}>
+            <Badge item={x} />
+            {type(x)[0]}
+            <ChevronDown size={17} />
+          </button>
+          <time>{dateOf(x.created, user.settings.timezone)}</time>
+        </div>
+      )}
       <button className="move-trigger" onClick={() => open({ move: x.id })}>
         {folder.category && <CategoryBadge category={folder.category} />}
         <span className="fill">{folder.path}</span> Move{" "}
@@ -1442,7 +1537,7 @@ function Detail({ x }) {
             .map((w) => w[0]?.toUpperCase())}
         </div>
       )}
-      {!note && (
+      {!note && !x.artifact && (
         <h1>
           {x.kind === "shopping"
             ? x.entries.length === 1
@@ -1613,7 +1708,11 @@ function Detail({ x }) {
       )}
       <div className="footactions">
         {!note && (
-          <button onClick={() => toggle(!edit)}>
+          <button
+            onClick={() =>
+              x.artifact ? open({ artifactEdit: x.id }) : toggle(!edit)
+            }
+          >
             <PenLine />
             {edit ? "View" : "Edit"}
           </button>
@@ -1744,6 +1843,12 @@ function Preferences() {
     </>
   );
 }
-initTelegram().then(() =>
-  createRoot(document.getElementById("root")).render(<App />),
-);
+initTelegram().then(() => {
+  if (/^[\w-]{12}$/.test(launchArtifact || ""))
+    history.replaceState(
+      null,
+      "",
+      "/#item/" + launchArtifact + "/inbox/artifact",
+    );
+  createRoot(document.getElementById("root")).render(<App />);
+});

@@ -132,7 +132,8 @@ test("categories validate emoji, colours, unique names, credentials, depth, size
     assert.throws(() => s.createCategory({ name: "Folder", ...invalid }));
   assert.throws(() => s.updateCategory("task", { kind: "note" }));
   assert.throws(() => s.deleteCategory("recipe"));
-  for (let i = 0; i < 31; i++) s.createCategory({ name: "Group " + i });
+  for (let i = 0; i < 40 - defaults.length; i++)
+    s.createCategory({ name: "Group " + i });
   assert.throws(() => s.createCategory({ name: "Extra" }), /40/);
   const first = s.createCategory({
     name: "Weekends",
@@ -558,4 +559,47 @@ test("local sorting favours a matching child without guessing a child from the p
   const { item: general } = await s.capture({ body: "Gift for Sam" });
   assert.equal(general.categoryId, category.id);
   assert.equal(general.subcategoryId, undefined);
+});
+
+test("artifact locations preserve widgets and scope Inbox, Home and filters to the owner", async (t) => {
+  const [s, other] = setup(t);
+  const { category: parent } = s.createCategory({
+    name: "Trips",
+    kind: "artifact",
+  });
+  const { category: child } = s.createCategory({
+    name: "Beach",
+    parentId: parent.id,
+  });
+  const draft = {
+    type: "checklist",
+    title: "Packing",
+    items: "Towels",
+    subcategoryId: child.id,
+  };
+  await assert.rejects(other.createArtifact(draft), { status: 404 });
+  const { item } = await s.createArtifact(draft);
+  assert.equal(item.categoryId, parent.id);
+  const { item: checked } = await s.mutateArtifact(item.id, {
+    op: "tick",
+    index: 0,
+  });
+  const tree = s.categories();
+  const items = await s.items();
+  assert.deepEqual(inbox(items, tree).groups.get(parent.id), [checked]);
+  assert.match(
+    homeCard(items, null, 0, tree)[0],
+    /Trips · 1.*Packing.*Beach · 1/s,
+  );
+  assert.deepEqual(await s.items("", "artifact", { subcategoryId: child.id }), [
+    checked,
+  ]);
+  await assert.rejects(s.patch(item.id, { categoryId: "note" }));
+  const note = await s.capture({ body: "Memo", kind: "note" });
+  await assert.rejects(s.patch(note.item.id, { categoryId: parent.id }));
+  const moved = await s.patch(item.id, { categoryId: "artifact" });
+  assert.deepEqual(moved.item.artifact, checked.artifact);
+  assert.equal(moved.item.subcategoryId, undefined);
+  s.undo(moved.undo);
+  assert.equal(s.get(item.id).subcategoryId, child.id);
 });
