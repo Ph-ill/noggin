@@ -26,6 +26,7 @@ Open [the local demo](http://localhost:8080/?dev=1). It starts empty. Try “Cal
 
 ## Use Noggin
 
+- **Open Noggin** in the bot menu, pinned Home or `/login` launches the Telegram Mini App. After approval, you sign in automatically. New friends should send `/start` to the bot and wait for an admin. To sign in separately in a browser or PWA, use **Open in browser ↗** from `/login`.
 - Tap **+** to paste, write, attach a photo, or record a voice note. Use **Fix** on a confirmation or the type selector in detail to correct a guess. An installed Android PWA can receive shared text, a link, a photo or audio. Open the installed app online once to activate its service worker.
 - **Inbox** keeps the newest captures first. Tap a category at the top to filter by type. Pin favorites or archive anything. Open a note to edit it in place. In Telegram, reply to the saved message with replacement text or tap Edit for a copyable version.
 - **Telegram Home** lists all nine categories in the same fixed order as the Inbox filters. Each shows its two newest captures or “· nothing yet” when empty. Counts exclude archived items and count each shopping list once. Tap a category to browse it, then **Back to home** to see all categories. The bot quietly pins Home after approval and sets it up for existing users on startup. Changes in either app refresh the message in place. Send `/home` to return to the overview and restore the pin.
@@ -41,17 +42,25 @@ Open [the local demo](http://localhost:8080/?dev=1). It starts empty. Try “Cal
 3. Proxy the origin root to that port. Disable response buffering for `/api/v1/events`, allow at least 21 MiB for multipart requests and omit query strings from access logs to protect login links. Use one running replica. The non-root process writes SQLite, its WAL and media to the named volume at `/data`. A replacement bind mount must be writable by UID 1000. Stop the service before copying the complete volume for a consistent backup.
 4. The app and health check start with no keys. To enable sign-in, add the BotFather token for **@N0gginbot** to `TELEGRAM_BOT_TOKEN` and the admins’ numeric IDs to `ADMIN_TELEGRAM_IDS`. Apply environment changes with `docker compose up -d --force-recreate`. Telegram uses outbound long polling. It needs no webhook. Avoid running a second poller for this token.
 5. Each admin should message the bot with `/start` first so Telegram can deliver approval requests. Admin IDs are automatically approved. Friends send `/start` in a private chat. Admins can approve or decline from the notification and manage access later with `/users`. Blocking revokes sessions. Removing an admin ID removes the role on restart. Use `/users` to block the account if needed.
-6. Approved friends send `/login` for a single-use, 15-minute link. Open it in the browser that will use Noggin. If a browser or installed PWA uses separate cookies, request a fresh link for it. On iOS, use Safari’s Add to Home Screen. On Android, use Chrome’s Install option.
+6. With an HTTPS `PUBLIC_BASE_URL` (production uses `https://noggin.coolphill.com`), startup sets the default private-chat menu button and refreshes pinned Home cards. The Mini App opens at this origin. The browser button in `/login` carries a separate single-use, 15-minute magic link. Open it in the browser that will use Noggin. If a browser or installed PWA uses separate cookies, request a fresh link for it. On iOS, use Safari’s Add to Home Screen. On Android, use Chrome’s Install option.
 
 Send messages directly or use `/start`, `/home`, `/now`, `/list`, `/shop`, `/todo`, `/find`, `/recent`, `/login`, `/settings`, `/help`. Telegram list cards update in place. Send `/shop` again to bring a list back to the bottom.
+
+## Telegram Mini App
+
+The default **Telegram** appearance follows the host’s light or dark mode and colors as they change. Light and Dark remain explicit overrides. Telegram’s Back button closes sheets and returns from detail views. Supported clients give haptic feedback on completion, ticks and saves.
+
+Noggin loads [Telegram’s Mini App SDK](https://core.telegram.org/bots/webapps#initializing-mini-apps) only when it detects `TelegramWebviewProxy` or `tgWebAppData` in the launch fragment. The [official script](https://telegram.org/js/telegram-web-app.js?65) is vendored unchanged in `public/telegram-web-app.js` so the script policy stays same-origin and launches need no third-party script fetch. Its SHA-256 is `baa788a6f686f4238db1b82ce8e76470930af7411b18b521ebb95a2c1480a267`. Review upstream changes and update this digest when refreshing the file.
+
+Telegram Web embeds the HTTPS app shell from `https://web.telegram.org`. Preserve the app’s CSP, Origin and Fetch Metadata headers through the reverse proxy. An extra frame denial policy or blocked third-party cookies can prevent Telegram Web sign-in. The browser link remains available in that case. See [authentication](docs/API.md#authentication) for cookie and launch-data checks.
 
 ## Configuration
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
-| PUBLIC_BASE_URL | http://localhost:8080 | Magic links, cookie security and browser origin checks |
+| PUBLIC_BASE_URL | http://localhost:8080 | Mini App launch URL (HTTPS), magic links, cookie security and browser origin checks |
 | SESSION_SECRET | Random at startup | HMAC key for tokens. Changing it invalidates sessions |
-| TELEGRAM_BOT_TOKEN | Empty | Enables long polling when supplied |
+| TELEGRAM_BOT_TOKEN | Empty | Enables long polling and verifies Mini App sign-ins |
 | ADMIN_TELEGRAM_IDS | Empty | Comma-separated numeric IDs |
 | AI_BASE_URL | https://api.openai.com/v1 | OpenAI-compatible base including version |
 | AI_API_KEY | Empty | Enables model-assisted sorting, steps and search |
@@ -91,5 +100,7 @@ npm run screenshots
 Tests use temporary databases, mocked Telegram and AI calls, and real HTTP requests. The screenshot script builds the UI, starts a disposable localhost instance with dev login, seeds two accounts and exercises editing, credential rejection, correction, undo, live updates and theme switching. It writes [light and dark PNGs](screenshots-review/) at 390 × 844 CSS pixels and 2× scale. Preview art and audio in the demo are local fixtures. See [design review](docs/REVIEW.md).
 
 Run `npm run screenshots -- --home` to check Inbox ordering and category filtering, then save 390 × 844 Inbox screenshots and Telegram Home mockups at 1× scale.
+
+Run `npm run screenshots -- --miniapp` to exercise the vendored SDK with a simulated Telegram bridge and signed demo launches. It checks auto-login, navigation, haptics, theme changes and viewport handling, then saves [light](screenshots-review/miniapp-light.png) and [dark](screenshots-review/miniapp-dark.png) previews at 390 × 844.
 
 Nunito and Fraunces are bundled locally via Fontsource. The character and scenery are SVG components. Regenerate PWA icons after artwork changes with `npx tsx scripts/icons.jsx`.

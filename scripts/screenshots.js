@@ -2,6 +2,8 @@ import { mkdtempSync, mkdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { once } from "node:events";
+import { randomBytes } from "node:crypto";
+import { signedLaunch } from "../test/telegram-fixture.js";
 import sharp from "sharp";
 import { createService } from "../server/service.js";
 import { createApp } from "../server/http.js";
@@ -10,11 +12,17 @@ import assert from "node:assert/strict";
 process.env.PLAYWRIGHT_BROWSERS_PATH ||= resolve(".pw-browsers");
 const { chromium } = await import("playwright");
 const dir = "screenshots-review";
+const miniAppOnly = process.argv.includes("--miniapp");
 const homeOnly = process.argv.includes("--home");
 mkdirSync(dir, { recursive: true });
 const env = {
   DATA_DIR: mkdtempSync(tmpdir() + "/noggin-review-"),
-  DEV_LOGIN: "1",
+  ...(miniAppOnly
+    ? {
+        ADMIN_TELEGRAM_IDS: "1,2",
+        TELEGRAM_BOT_TOKEN: randomBytes(32).toString("hex"),
+      }
+    : { DEV_LOGIN: "1" }),
   TZ: "America/Chicago",
 };
 const thumb = await sharp(
@@ -45,6 +53,105 @@ const server = createApp(service, env).listen(0, "127.0.0.1");
 await once(server, "listening");
 const base = "http://127.0.0.1:" + server.address().port;
 let browser;
+async function miniAppReview(page, colorScheme, shot) {
+  const dark = colorScheme === "dark";
+  const id = dark ? 2 : 1;
+  const s = service.scoped(id);
+  await s.capture({ body: "Reply to Jamie’s email 10 min" });
+  await s.capture({ body: "Water the plants" });
+  await s.capture({ body: "Call Sam" });
+  await s.capture({ body: "Oat milk, bread, apples", kind: "shopping" });
+  const colors = {
+    bg_color: dark ? "#182533" : "#ffffff",
+    secondary_bg_color: dark ? "#101a26" : "#f0f4f8",
+    text_color: dark ? "#f5f8ff" : "#162638",
+    hint_color: dark ? "#8296ac" : "#8997a6",
+    button_color: dark ? "#347ec0" : "#1473b8",
+    button_text_color: "#ffffff",
+    link_color: dark ? "#78c3ff" : "#1167ab",
+  };
+  const other = dark ? "light" : "dark";
+  await page.emulateMedia({ colorScheme: other });
+  await page.locator(".login").waitFor();
+  assert.equal(
+    await page.locator('script[src*="telegram-web-app"]').count(),
+    0,
+  );
+  // Exercise the vendored SDK and real HTTP sign-in using a simulated host.
+  await page.addInitScript(() => {
+    window.events = [];
+    window.TelegramWebviewProxy = {
+      postEvent(event, data) {
+        events.push({ event, data: JSON.parse(data || "null") });
+      },
+    };
+  });
+  const fragment = new URLSearchParams({
+    tgWebAppData: signedLaunch(env.TELEGRAM_BOT_TOKEN, id),
+    tgWebAppVersion: "8.0",
+    tgWebAppThemeParams: JSON.stringify(colors),
+  });
+  await page.goto(base + "/?review=1#" + fragment);
+  await page.locator(".focus").waitFor();
+  assert.equal(new URL(page.url()).hash, "");
+  const send = (event, data) =>
+    page.evaluate(
+      ([event, data]) => Telegram.WebView.receiveEvent(event, data),
+      [event, data],
+    );
+  await send("safe_area_changed", { top: 12, bottom: 16 });
+  await send("content_safe_area_changed", { top: 8, bottom: 4 });
+  await send("viewport_changed", { height: 844, is_state_stable: true });
+  assert.equal(
+    await page.locator("html").getAttribute("data-theme"),
+    colorScheme,
+  );
+  assert.equal(
+    await page
+      .locator("nav")
+      .evaluate((el) => getComputedStyle(el).paddingBottom),
+    "30px",
+  );
+  await shot("miniapp", null, ".focus");
+  await page.locator(".focus h1 button").click();
+  await page.waitForFunction(() => Telegram.WebApp.BackButton.isVisible);
+  await send("back_button_pressed");
+  await page.locator(".focus").waitFor();
+  await page.getByLabel("Capture", { exact: true }).click();
+  await page.locator("dialog").waitFor();
+  await send("back_button_pressed");
+  await page.waitForFunction(() => !Telegram.WebApp.BackButton.isVisible);
+  await page.getByRole("button", { name: "Done", exact: true }).click();
+  await page.locator(".yay").waitFor();
+  await page.getByLabel("Lists", { exact: true }).click();
+  await page.getByRole("checkbox").first().click();
+  await page.locator('[aria-checked="true"]').waitFor();
+  const events = await page.evaluate(() => window.events);
+  assert.ok(events.some((e) => e.event === "web_app_ready"));
+  assert.ok(events.some((e) => e.event === "web_app_expand"));
+  assert.deepEqual(
+    events
+      .filter((e) => e.event === "web_app_trigger_haptic_feedback")
+      .map((e) => e.data.type),
+    ["notification", "selection_change"],
+  );
+  await send("theme_changed", {
+    theme_params: { bg_color: dark ? "#ffffff" : "#121212" },
+  });
+  await page.locator('html[data-theme="' + other + '"]').waitFor();
+  await send("viewport_changed", { height: 710, is_state_stable: true });
+  assert.equal(
+    await page
+      .locator("nav")
+      .evaluate((el) => el.getBoundingClientRect().bottom),
+    710,
+  );
+  // A new unapproved launch must never fall back to the previous user's cookie.
+  fragment.set("tgWebAppData", signedLaunch(env.TELEGRAM_BOT_TOKEN, 3));
+  await page.goto(base + "/?review=2#" + fragment);
+  await page.getByText(/Send \/start/).waitFor();
+  assert.equal(await page.locator("main").count(), 0);
+}
 async function telegramMock(page, items, theme) {
   const [text, rows, { entities }] = homeCard(items);
   await page.setContent(`<meta name="viewport" content="width=device-width">
@@ -132,10 +239,16 @@ try {
         await page.waitForTimeout(105);
         await page.screenshot({
           path: dir + "/" + name + "-" + colorScheme + ".png",
-          scale: homeOnly ? "css" : "device",
+          scale: homeOnly || miniAppOnly ? "css" : "device",
           animations: name === "done" ? "allow" : "disabled",
         });
         assert.deepEqual(errors, []);
+      }
+      if (miniAppOnly) {
+        await miniAppReview(page, colorScheme, shot);
+        assert.deepEqual(errors, []);
+        await context.close();
+        return;
       }
       if (!homeOnly) await shot("login", null, ".login");
       const u = await (

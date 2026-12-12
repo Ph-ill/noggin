@@ -1,3 +1,5 @@
+import { randomBytes } from "node:crypto";
+import { signedLaunch } from "./telegram-fixture.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -20,7 +22,8 @@ async function setup(t, extra = {}) {
     ...extra,
   };
   const service = createService(env);
-  const server = createApp(service, env).listen(0, "127.0.0.1");
+  const app = createApp(service, env);
+  const server = app.listen(0, "127.0.0.1");
   await once(server, "listening");
   t.after(() => {
     server.closeAllConnections();
@@ -45,7 +48,7 @@ async function setup(t, extra = {}) {
       ? response.json()
       : Buffer.from(await response.arrayBuffer());
   }
-  return { api, service, base, env };
+  return { api, service, base, env, app };
 }
 test("API isolates read, mutation, search, deletion, lists, undo and downloads", async (t) => {
   const { api } = await setup(t);
@@ -527,5 +530,192 @@ test("missing or uneditable Home is replaced once, even when pinning fails", asy
     assert.equal(calls.at(-1).message_id, next);
     await bot.refresh("1");
     assert.equal(sent().length, count + 1);
+  }
+});
+const origin = "https://example.org";
+const miniAppEnv = {
+  PUBLIC_BASE_URL: origin,
+  TELEGRAM_BOT_TOKEN: randomBytes(32).toString("hex"),
+};
+const signed = (id, date) =>
+  signedLaunch(miniAppEnv.TELEGRAM_BOT_TOKEN, id, date);
+function launch(base, initData, headers = {}) {
+  return fetch(base + "/api/v1/auth/telegram", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Origin: origin, ...headers },
+    body: JSON.stringify({ initData }),
+  });
+}
+
+test("Mini App accepts signed data, issues an HTTPS cookie and enforces origin and scope", async (t) => {
+  const { base, service } = await setup(t, miniAppEnv);
+  service.register(3, "Sam");
+  service.moderate(1, "3", "approved");
+  const r = await launch(base, signed(3));
+  assert.equal(r.status, 200);
+  assert.deepEqual(await r.json(), service.user(3));
+  const setCookie = r.headers.get("set-cookie");
+  assert.match(
+    setCookie,
+    /^noggin=.*Max-Age=2592000; Path=\/; .*HttpOnly; Secure; SameSite=None/,
+  );
+  const cookie = setCookie.split(";")[0];
+  const me = base + "/api/v1/me";
+  const get = () => fetch(me, { headers: { cookie } });
+  assert.equal((await (await get()).json()).id, "3");
+  const crossSite = await fetch(me, {
+    headers: { cookie, "Sec-Fetch-Site": "cross-site" },
+  });
+  assert.equal(crossSite.status, 403);
+  const write = (headers) =>
+    fetch(me, {
+      method: "PATCH",
+      headers: { cookie, "Content-Type": "application/json", ...headers },
+      body: JSON.stringify({ theme: "dark" }),
+    });
+  for (const headers of [
+    { origin: "https://web.telegram.org" },
+    { origin: "null" },
+    { "Sec-Fetch-Site": "cross-site" },
+    {},
+  ])
+    assert.equal((await write(headers)).status, 403);
+  assert.equal(service.user(3).settings.theme, "system");
+  assert.equal((await write({ origin })).status, 200);
+  assert.equal(service.user(3).settings.theme, "dark");
+  assert.equal(service.user(1).settings.theme, "system");
+  const foreign = await launch(base, signed(1), {
+    Origin: "https://other.example",
+  });
+  assert.equal(foreign.status, 403);
+  assert.equal(foreign.headers.get("set-cookie"), null);
+  const logout = await fetch(base + "/api/v1/session", {
+    method: "DELETE",
+    headers: { cookie, origin },
+  });
+  assert.equal(logout.status, 200);
+  assert.match(
+    logout.headers.get("set-cookie"),
+    /^noggin=; .*Secure; SameSite=None/,
+  );
+  assert.equal((await get()).status, 401);
+  const second = await launch(base, signed(3));
+  service.moderate(1, "3", "blocked");
+  const revoked = await fetch(me, {
+    headers: { cookie: second.headers.get("set-cookie").split(";")[0] },
+  });
+  assert.equal(revoked.status, 401);
+});
+
+test("only Telegram Web can embed the HTTPS shell and scripts stay local", async (t) => {
+  const { base, app } = await setup(t, miniAppEnv);
+  // Provide a shell when running tests before the first Vite build.
+  app.get("/", (_, res) => res.send("<!doctype html>"));
+  const policy = async (path, dest) =>
+    (
+      await fetch(base + path, {
+        headers: { "Sec-Fetch-Dest": dest },
+      })
+    ).headers.get("content-security-policy");
+  for (const [path, dest] of [
+    ["/", "document"],
+    ["/api/v1/me", "iframe"],
+  ]) {
+    const csp = await policy(path, dest);
+    assert.match(csp, /frame-ancestors 'none';/);
+    assert.doesNotMatch(csp, /telegram\.org/);
+  }
+  const csp = await policy("/", "iframe");
+  assert.match(csp, /frame-ancestors https:\/\/web\.telegram\.org;/);
+  assert.match(csp, /default-src 'self';/);
+  assert.doesNotMatch(csp, /script-src/);
+});
+
+test("Mini App rejects altered, malformed, duplicate, expired and future data", async (t) => {
+  const { base } = await setup(t, miniAppEnv);
+  const valid = signed(1);
+  const now = Math.floor(Date.now() / 1000);
+  for (const data of [
+    undefined,
+    {},
+    "",
+    valid.replace("id%22%3A1", "id%22%3A2"),
+    valid.replace("example", "altered"),
+    valid.replace("hash=", "hash=z"),
+    valid + "&user=other",
+    valid + "&hash=other",
+    signed("1"),
+    signed(1, "invalid"),
+    signed(1, now - 3601),
+    signed(1, now + 60),
+  ]) {
+    const r = await launch(base, data);
+    assert.equal(r.status, 401);
+    assert.equal(r.headers.get("set-cookie"), null);
+  }
+  assert.equal((await launch(base, signed(1, now + 10))).status, 200);
+});
+
+test("Mini App never registers unknown users or signs in pending or blocked users", async (t) => {
+  const { base, service } = await setup(t, miniAppEnv);
+  service.register(3, "Pending");
+  service.register(4, "Blocked");
+  service.moderate(1, "4", "blocked");
+  for (const [id, message] of [
+    [3, /request/],
+    [4, /blocked/],
+    [5, /\/start.*wait/],
+  ]) {
+    const r = await launch(base, signed(id));
+    assert.equal(r.status, 403);
+    assert.equal(r.headers.get("set-cookie"), null);
+    assert.match((await r.json()).error, message);
+  }
+  assert.equal(service.user(5), undefined);
+});
+
+test("Mini App fails closed without the token and uses Lax on local HTTP", async (t) => {
+  const { base, env } = await setup(t);
+  const headers = { Origin: base };
+  const disabled = await launch(base, signed(1), headers);
+  assert.equal(disabled.status, 503);
+  assert.equal(disabled.headers.get("set-cookie"), null);
+  env.TELEGRAM_BOT_TOKEN = miniAppEnv.TELEGRAM_BOT_TOKEN;
+  const r = await launch(base, signed(1), headers);
+  assert.equal(r.status, 200);
+  assert.match(r.headers.get("set-cookie"), /HttpOnly; SameSite=Lax/);
+  assert.doesNotMatch(r.headers.get("set-cookie"), /Secure/);
+});
+
+test("HTTPS menu, pinned Home and /login launch the Mini App and retain a private browser link", async (t) => {
+  const { env, service } = await setup(t, miniAppEnv);
+  const calls = [];
+  const bot = createBot(service, env, async (method, args) => {
+    calls.push({ method, ...args });
+    return { message_id: calls.length };
+  });
+  const button = { text: "Open Noggin", web_app: { url: origin } };
+  await bot.setMenu();
+  assert.deepEqual(calls[0], {
+    method: "setChatMenuButton",
+    menu_button: { type: "web_app", ...button },
+  });
+  const message = { from: { id: 1 }, chat: { id: 1, type: "private" } };
+  for (const text of ["/home", "/login"]) {
+    await bot.handle({ message: { ...message, text } });
+    const rows = calls.findLast((c) => c.method === "sendMessage").reply_markup
+      .inline_keyboard;
+    assert.deepEqual(
+      rows.flat().find((b) => b.web_app),
+      button,
+    );
+    if (text === "/login") {
+      const url = new URL(rows.flat().find((b) => b.url).url);
+      assert.equal(url.origin + url.pathname, origin + "/auth/magic");
+      assert.equal(
+        service.authenticate(url.searchParams.get("token"), true).id,
+        "1",
+      );
+    }
   }
 });

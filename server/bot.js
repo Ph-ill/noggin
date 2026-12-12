@@ -128,6 +128,19 @@ export function nudgeSlot(settings, date) {
   };
 }
 export function createBot(service, env, call) {
+  const appUrl = (env.PUBLIC_BASE_URL || "http://localhost:8080").replace(
+    /\/$/,
+    "",
+  );
+  const launch = appUrl.startsWith("https://")
+    ? { text: "Open Noggin", web_app: { url: appUrl } }
+    : null;
+  async function setMenu() {
+    if (launch)
+      await call("setChatMenuButton", {
+        menu_button: { type: "web_app", ...launch },
+      });
+  }
   const send = (id, text, keyboard = [], extra = {}) =>
     call("sendMessage", {
       chat_id: id,
@@ -261,6 +274,7 @@ export function createBot(service, env, call) {
       return;
     const s = service.scoped(id);
     const card = homeCard(await s.items(), kind, page);
+    if (launch) card[1].push([launch]);
     const hash = signature(card);
     const live = s.bot("home");
     if (live?.mid) {
@@ -497,13 +511,12 @@ export function createBot(service, env, call) {
       }
       if (op === "login") {
         s.bot("intro", false);
-        const url =
-          (env.PUBLIC_BASE_URL || "http://localhost:8080").replace(/\/$/, "") +
-          "/auth/magic?token=" +
-          service.issue(id, "magic");
+        const url = appUrl + "/auth/magic?token=" + service.issue(id, "magic");
+        const rows = [[{ text: "Open in browser ↗", url }]];
+        if (launch) rows.unshift([launch]);
         return await say(
-          "🌱 Your private Noggin link works once for 15 minutes. Please keep it to yourself.",
-          [[{ text: "Open Noggin ↗", url }]],
+          "🌱 Your private browser link works once for 15 minutes. Please keep it to yourself.",
+          rows,
         );
       }
       if (op === "help") return await reply(help, menu);
@@ -793,7 +806,7 @@ export function createBot(service, env, call) {
       } catch {}
     }
   }
-  return { handle, tick, refresh, syncHomes };
+  return { handle, tick, refresh, syncHomes, setMenu };
 }
 export async function poll(service, env) {
   const token = env.TELEGRAM_BOT_TOKEN;
@@ -842,6 +855,9 @@ export async function poll(service, env) {
     return r.result;
   }
   const bot = createBot(service, env, call);
+  void bot
+    .setMenu()
+    .catch(() => console.warn("Could not set the Telegram menu button."));
   void bot.syncHomes().catch(() => {});
   setInterval(() => bot.tick().catch(() => {}), 60000);
   let offset = 0,

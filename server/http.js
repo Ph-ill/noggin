@@ -2,6 +2,7 @@ import express from "express";
 import multer from "multer";
 import { ZodError } from "zod";
 import { ensure } from "./service.js";
+import { telegramUserId } from "./telegram-auth.js";
 export function createApp(service, env) {
   const app = express();
   const base = new URL(
@@ -21,16 +22,27 @@ export function createApp(service, env) {
     secure: base.protocol === "https:",
     path: "/",
   };
-  const session = (res, id) =>
-    res.cookie("noggin", service.issue(id), { ...cookie, maxAge: 2592000000 });
+  const miniAppCookie = cookie.secure
+    ? { ...cookie, sameSite: "none" }
+    : cookie;
+  const session = (res, id, options = cookie) =>
+    res.cookie("noggin", service.issue(id), {
+      ...options,
+      maxAge: 2592000000,
+    });
   app.disable("x-powered-by");
   app.use((req, res, next) => {
+    // Telegram Web embeds the app in an iframe. Native clients open it directly.
+    const telegramFrame =
+      cookie.secure &&
+      env.TELEGRAM_BOT_TOKEN &&
+      req.get("Sec-Fetch-Dest") === "iframe" &&
+      ["/", "/index.html"].includes(req.path);
     res.set({
       "X-Content-Type-Options": "nosniff",
       "Referrer-Policy": "no-referrer",
       "Cache-Control": "no-store",
-      "Content-Security-Policy":
-        "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; media-src 'self' blob:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+      "Content-Security-Policy": `default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; media-src 'self' blob:; frame-ancestors ${telegramFrame ? "https://web.telegram.org" : "'none'"}; base-uri 'none'; form-action 'self'`,
     });
     next();
   });
@@ -44,18 +56,25 @@ export function createApp(service, env) {
       res.redirect("/?expired=1");
     }
   });
-  app.use(express.json({ limit: "128kb" }));
   app.use("/api/v1", (req, res, next) => {
-    if (req.method !== "GET" && req.headers.origin)
-      ensure(
-        req.headers.origin === base.origin ||
-          (!cookie.secure &&
-            req.headers.origin === "http://" + req.headers.host),
-        "Please use the app address.",
-        403,
-      );
+    const origin = req.get("Origin");
+    const site = req.get("Sec-Fetch-Site");
+    const read = req.method === "GET" || req.method === "HEAD";
+    // Native bearer clients can omit Origin. Cookie-authenticated writes
+    // need same-origin evidence, even when a webview suppresses Origin.
+    const trusted =
+      origin !== undefined
+        ? origin === base.origin ||
+          (!cookie.secure && origin === "http://" + req.headers.host)
+        : read || !req.headers.cookie || site === "same-origin";
+    ensure(
+      trusted && site !== "cross-site",
+      "Please use the app address.",
+      403,
+    );
     next();
   });
+  app.use(express.json({ limit: "128kb" }));
   if (env.DEV_LOGIN === "1")
     app.post("/api/v1/dev/login", (req, res) => {
       const name = String(req.body?.name || "Demo");
@@ -67,6 +86,27 @@ export function createApp(service, env) {
     });
   const api = express.Router();
   app.use("/api/v1", api);
+  api.post("/auth/telegram", (req, res) => {
+    const id = telegramUserId(req.body?.initData, env.TELEGRAM_BOT_TOKEN);
+    const user = service.user(id);
+    ensure(
+      user,
+      "Send /start to the Noggin bot and wait for an admin to approve you.",
+      403,
+    );
+    ensure(
+      user.status !== "pending",
+      "Your request is with an admin. The bot will let you know when you’re approved.",
+      403,
+    );
+    ensure(
+      user.status === "approved",
+      "This account is blocked. Please contact an admin for help.",
+      403,
+    );
+    session(res, id, miniAppCookie);
+    res.json(user);
+  });
   api.post("/session", (req, res) => {
     const u = service.authenticate(req.body?.token, true);
     res.json({ token: service.issue(u.id), user: u });
@@ -84,7 +124,8 @@ export function createApp(service, env) {
   api.patch("/me", (req, res) => res.json(req.scope.settings(req.body)));
   api.delete("/session", (req, res) => {
     service.logout(req.token);
-    res.clearCookie("noggin", cookie).json({ ok: true });
+    // The deletion must also be accepted in a third-party iframe.
+    res.clearCookie("noggin", miniAppCookie).json({ ok: true });
   });
   api.get("/events", (req, res) => {
     const id = req.scope.me().id;

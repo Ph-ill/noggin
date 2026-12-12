@@ -63,6 +63,42 @@
   --bird: #ded1ed;
   --shine: #ffda80;
 }
+[data-telegram] {
+  --top: max(env(safe-area-inset-top, 0px), var(--telegram-top));
+  --bottom: max(env(safe-area-inset-bottom, 0px), var(--telegram-bottom));
+  --left: max(env(safe-area-inset-left, 0px), var(--telegram-left));
+  --right: max(env(safe-area-inset-right, 0px), var(--telegram-right));
+  --lift: max(0px, 100dvh - var(--tg-viewport-stable-height, 100dvh));
+}
+[data-telegram] body {
+  padding-inline: var(--left) var(--right);
+  padding-bottom: var(--lift);
+}
+[data-telegram] :is(nav, .toast, dialog) {
+  left: var(--left);
+  right: var(--right);
+  margin-inline: auto;
+  translate: none;
+  max-width: min(540px, 100% - var(--left) - var(--right));
+}
+[data-telegram] .toast {
+  max-width: min(500px, 92% - var(--left) - var(--right));
+}
+[data-telegram] dialog {
+  top: var(--top);
+  bottom: var(--lift);
+  max-height: calc(100dvh - var(--top) - var(--lift));
+}
+[data-telegram] .login {
+  padding-bottom: calc(var(--bottom) + 40px);
+}
+:root[data-telegram-colors] {
+  --muted: color-mix(in srgb, var(--hint, var(--panel)) 55%, var(--ink));
+  --soft: color-mix(in srgb, var(--panel) 93%, var(--ink));
+  --line: color-mix(in srgb, var(--panel) 87%, var(--ink));
+  --border: color-mix(in srgb, var(--panel) 72%, var(--ink));
+  --lav: color-mix(in srgb, var(--primary) 15%, var(--panel));
+}
 * {
   box-sizing: border-box;
   -webkit-tap-highlight-color: transparent;
@@ -140,7 +176,7 @@ svg {
   margin: auto;
   position: relative;
   background: var(--bg);
-  min-height: 100dvh;
+  min-height: var(--tg-viewport-stable-height, 100dvh);
   isolation: isolate;
   overflow: clip;
 }
@@ -262,7 +298,7 @@ time {
   padding: 10px 15px;
 }
 .primary {
-  background: var(--primary);
+  background: var(--button, var(--primary));
   color: var(--on);
   width: 100%;
   margin-top: 20px;
@@ -293,7 +329,7 @@ time {
 }
 nav {
   position: fixed;
-  bottom: 0;
+  bottom: var(--lift, 0px);
   left: 50%;
   translate: -50%;
   z-index: 3;
@@ -336,7 +372,7 @@ nav {
   width: 62px;
   height: 62px;
   border-radius: 50%;
-  background: var(--primary);
+  background: var(--button, var(--primary));
   color: var(--on);
   display: grid;
   place-items: center;
@@ -523,7 +559,7 @@ nav {
 }
 .chips [aria-pressed="true"],
 .choices [aria-pressed="true"] {
-  background: var(--primary);
+  background: var(--button, var(--primary));
   color: var(--on);
   border-color: transparent;
 }
@@ -707,7 +743,7 @@ nav {
   flex: none;
 }
 .tick[aria-checked="true"] span:first-child {
-  background: var(--primary);
+  background: var(--button, var(--primary));
   color: var(--on);
   border-color: transparent;
 }
@@ -915,7 +951,7 @@ dialog p {
 }
 .toast {
   position: fixed;
-  bottom: calc(99px + var(--bottom));
+  bottom: calc(99px + var(--bottom) + var(--lift, 0px));
   left: 50%;
   translate: -50%;
   width: max-content;

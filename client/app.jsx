@@ -57,6 +57,13 @@ import {
 } from "lucide-react";
 import { Buddy, Scene, Mini } from "./art";
 import { categories, inbox } from "../shared/inbox.js";
+import {
+  inTelegram,
+  telegram,
+  initTelegram,
+  applyPalette,
+  haptic,
+} from "./telegram.js";
 import "./style.css";
 const Ctx = createContext(null);
 const useApp = () => useContext(Ctx);
@@ -90,6 +97,14 @@ const route = () => location.hash.slice(1) || "now";
 function go(path) {
   location.hash = path;
 }
+function parentView(path) {
+  const [page, id, ...parent] = path.split("/");
+  if (page === "item") return parent.join("/") || "inbox";
+  if (page === "settings") return [id, ...parent].join("/") || "now";
+  if (page === "pile") return "now";
+  if (page === "inbox" && id) return "inbox";
+  if (page === "todo" || page === "shopping") return "lists";
+}
 async function api(path, method = "GET", data) {
   const form = data instanceof FormData;
   const res = await fetch("/api/v1/" + path, {
@@ -114,13 +129,29 @@ function App() {
     [sheet, open] = state(null),
     [toast, notify] = state(null),
     [yay, celebrate] = state(false),
-    [welcome, landing] = state(params.has("welcome")),
+    [welcome, landing] = state(!inTelegram && params.has("welcome")),
+    [loginError, signInError] = state(
+      "Close Noggin and reopen it from the bot to sign in.",
+    ),
     [share, shared] = state(null);
   const generation = ref(0);
+  const telegramId = ref();
   const system = matchMedia("(prefers-color-scheme: dark)");
-  const [dark, theme] = state(system.matches);
-  const preference = user?.settings.theme || localStorage.theme || "system";
+  const [dark, theme] = state(
+    telegram ? telegram.colorScheme === "dark" : system.matches,
+  );
+  const [palette, setPalette] = state(telegram?.themeParams);
+  const preference =
+    user?.settings.theme || (!inTelegram && localStorage.theme) || "system";
   effect(() => {
+    if (telegram) {
+      const update = () => {
+        theme(telegram.colorScheme === "dark");
+        setPalette({ ...telegram.themeParams });
+      };
+      telegram.onEvent?.("themeChanged", update);
+      return () => telegram.offEvent?.("themeChanged", update);
+    }
     const update = () => theme(system.matches);
     system.addEventListener("change", update);
     return () => system.removeEventListener("change", update);
@@ -128,16 +159,20 @@ function App() {
   const night = preference === "system" ? dark : preference === "dark";
   effect(() => {
     document.documentElement.dataset.theme = night ? "dark" : "light";
-    document.querySelector("meta[name=theme-color]").content = night
-      ? "#1b1b2a"
-      : "#fffbf5";
-    if (user) localStorage.theme = user.settings.theme;
-  }, [night, preference, user]);
+    if (telegram) applyPalette(preference === "system" ? palette : null);
+    document.querySelector("meta[name=theme-color]").content = getComputedStyle(
+      document.documentElement,
+    )
+      .getPropertyValue("--bg")
+      .trim();
+    if (user && !inTelegram) localStorage.theme = user.settings.theme;
+  }, [night, preference, user, palette]);
   const refresh = async () => {
     const n = ++generation.current;
     try {
-      const me = await api("me"),
-        all = await api("items");
+      const me = await api("me");
+      if (inTelegram && me.id !== telegramId.current) throw Error();
+      const all = await api("items");
       if (generation.current === n) {
         setUser(me);
         setItems(all);
@@ -151,7 +186,19 @@ function App() {
     }
   };
   effect(() => {
-    if (params.has("dev"))
+    if (inTelegram) {
+      if (!telegram?.initData) setUser(null);
+      else
+        api("auth/telegram", "POST", { initData: telegram.initData })
+          .then((me) => {
+            telegramId.current = me.id;
+            return refresh();
+          })
+          .catch((e) => {
+            signInError(e.message);
+            setUser(null);
+          });
+    } else if (params.has("dev"))
       api("dev/login", "POST", { name: "Demo" }).then(refresh, refresh);
     else refresh();
     function change() {
@@ -160,7 +207,7 @@ function App() {
       open(null);
     }
     window.addEventListener("hashchange", change);
-    if ("serviceWorker" in navigator) {
+    if (!inTelegram && "serviceWorker" in navigator) {
       navigator.serviceWorker.register("/sw.js").catch(() => {});
       if (params.has("share")) {
         navigator.serviceWorker.addEventListener(
@@ -192,6 +239,19 @@ function App() {
       window.removeEventListener("focus", refresh);
     };
   }, [user?.id]);
+  effect(() => {
+    const button = telegram?.BackButton;
+    if (!button) return;
+    const back = parentView(path);
+    if (!user || (!sheet && !back)) {
+      button.hide();
+      return;
+    }
+    const handleBack = () => (sheet ? open(null) : go(back));
+    button.onClick(handleBack);
+    button.show();
+    return () => button.offClick(handleBack);
+  }, [user?.id, path, sheet]);
   useDelay(() => notify(null), [toast], 6500);
   useDelay(() => celebrate(false), [yay], 1750);
   async function run(path, method, data, message, done) {
@@ -199,8 +259,15 @@ function App() {
       const result = await api(path, method, data);
       if (done) {
         celebrate(true);
-        navigator.vibrate?.([35, 40, 65]);
-      }
+        if (telegram) haptic(true);
+        else navigator.vibrate?.([35, 40, 65]);
+      } else if (
+        data?.entry ||
+        data?.step !== undefined ||
+        data?.action === "toggle" ||
+        data?.pinned !== undefined
+      )
+        haptic();
       if (message)
         notify({
           message: typeof message === "function" ? message(result) : message,
@@ -245,7 +312,13 @@ function App() {
       </div>
     );
   if (!user || welcome)
-    return <Login welcome={user && welcome} enter={() => landing(false)} />;
+    return (
+      <Login
+        welcome={user && welcome}
+        enter={() => landing(false)}
+        loginError={loginError}
+      />
+    );
   const active =
     page === "todo" || page === "shopping"
       ? "lists"
@@ -362,21 +435,25 @@ function Wordmark() {
     </div>
   );
 }
-function Login({ welcome, enter }) {
+function Login({ welcome, enter, loginError }) {
   return (
     <div className="shell login">
       <Scene mode="happy" />
       <section>
         <Wordmark />
         <h1>
-          {welcome
-            ? "You’re in!"
-            : params.has("expired")
-              ? "Let’s try again"
-              : "Give your head a little more space."}
+          {inTelegram
+            ? "Let’s get you in"
+            : welcome
+              ? "You’re in!"
+              : params.has("expired")
+                ? "Let’s try again"
+                : "Give your head a little more space."}
         </h1>
         <p>
-          {welcome ? (
+          {inTelegram ? (
+            loginError
+          ) : welcome ? (
             "Your thoughts are all in one place."
           ) : params.has("expired") ? (
             "That link has expired or was already used. Ask Noggin for a fresh one."
@@ -387,7 +464,11 @@ function Login({ welcome, enter }) {
             </>
           )}
         </p>
-        {welcome ? (
+        {inTelegram && telegram?.close ? (
+          <button className="primary" onClick={() => telegram.close()}>
+            Back to chat
+          </button>
+        ) : welcome ? (
           <button className="primary" onClick={enter}>
             Open Noggin <ChevronRight />
           </button>
@@ -417,7 +498,7 @@ function Top({ back, label, children }) {
           <button
             className="round"
             aria-label="Settings"
-            onClick={() => go("settings")}
+            onClick={() => go(inTelegram ? "settings/" + route() : "settings")}
           >
             <Settings size={22} />
           </button>
@@ -1023,6 +1104,7 @@ function Capture() {
     saving(true);
     try {
       const r = await api("items", "POST", data);
+      haptic(true);
       const x = r.item;
       notify({
         message:
@@ -1207,7 +1289,7 @@ function Editor({ x }) {
 function Detail({ x }) {
   const { items, notify, user, patch, run, open, path } = useApp();
   const [edit, toggle] = state(false);
-  const back = path.split("/").slice(2).join("/") || "inbox";
+  const back = parentView(path);
   const parent = back.split("/")[0];
   async function copy(value) {
     try {
@@ -1452,14 +1534,14 @@ function Detail({ x }) {
   );
 }
 function Preferences() {
-  const { user, run } = useApp();
+  const { user, run, path } = useApp();
   const g = user.settings;
   function change(key, value) {
     run("me", "PATCH", { [key]: value });
   }
   return (
     <>
-      <Top back="now" />
+      <Top back={parentView(path)} />
       <h1>Settings</h1>
       <h3>Appearance</h3>
       <div className="segment">
@@ -1474,7 +1556,7 @@ function Preferences() {
             onClick={() => change("theme", name)}
           >
             <Icon />
-            {name}
+            {inTelegram && name === "system" ? "Telegram" : name}
           </button>
         ))}
       </div>
@@ -1549,4 +1631,6 @@ function Preferences() {
     </>
   );
 }
-createRoot(document.getElementById("root")).render(<App />);
+initTelegram().then(() =>
+  createRoot(document.getElementById("root")).render(<App />),
+);
