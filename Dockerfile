@@ -3,6 +3,7 @@ WORKDIR /app
 COPY package*.json ./
 RUN npm ci --include=dev
 COPY client/ ./client/
+COPY shared/ ./shared/
 COPY public/ ./public/
 COPY index.html vite.config.js ./
 RUN npm run build
@@ -19,6 +20,7 @@ RUN mkdir /data && chown node:node /data
 COPY --from=dependencies /app/node_modules ./node_modules
 COPY --from=ui /app/web-static ./web-static
 COPY server/ ./server/
+COPY shared/ ./shared/
 COPY package.json ./
 USER node
 VOLUME ["/data"]

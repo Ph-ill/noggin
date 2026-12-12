@@ -2,17 +2,27 @@ import { mkdtempSync, mkdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { once } from "node:events";
+import { randomBytes } from "node:crypto";
+import { signedLaunch } from "../test/telegram-fixture.js";
 import sharp from "sharp";
 import { createService } from "../server/service.js";
 import { createApp } from "../server/http.js";
+import { homeCard } from "../server/bot.js";
 import assert from "node:assert/strict";
 process.env.PLAYWRIGHT_BROWSERS_PATH ||= resolve(".pw-browsers");
 const { chromium } = await import("playwright");
 const dir = "screenshots-review";
+const miniAppOnly = process.argv.includes("--miniapp");
+const homeOnly = process.argv.includes("--home");
 mkdirSync(dir, { recursive: true });
 const env = {
   DATA_DIR: mkdtempSync(tmpdir() + "/noggin-review-"),
-  DEV_LOGIN: "1",
+  ...(miniAppOnly
+    ? {
+        ADMIN_TELEGRAM_IDS: "1,2",
+        TELEGRAM_BOT_TOKEN: randomBytes(32).toString("hex"),
+      }
+    : { DEV_LOGIN: "1" }),
   TZ: "America/Chicago",
 };
 const thumb = await sharp(
@@ -43,6 +53,150 @@ const server = createApp(service, env).listen(0, "127.0.0.1");
 await once(server, "listening");
 const base = "http://127.0.0.1:" + server.address().port;
 let browser;
+async function miniAppReview(page, colorScheme, shot) {
+  const dark = colorScheme === "dark";
+  const id = dark ? 2 : 1;
+  const s = service.scoped(id);
+  await s.capture({ body: "Reply to Jamie’s email 10 min" });
+  await s.capture({ body: "Water the plants" });
+  await s.capture({ body: "Call Sam" });
+  await s.capture({ body: "Oat milk, bread, apples", kind: "shopping" });
+  const colors = {
+    bg_color: dark ? "#182533" : "#ffffff",
+    secondary_bg_color: dark ? "#101a26" : "#f0f4f8",
+    text_color: dark ? "#f5f8ff" : "#162638",
+    hint_color: dark ? "#8296ac" : "#8997a6",
+    button_color: dark ? "#347ec0" : "#1473b8",
+    button_text_color: "#ffffff",
+    link_color: dark ? "#78c3ff" : "#1167ab",
+  };
+  const other = dark ? "light" : "dark";
+  await page.emulateMedia({ colorScheme: other });
+  await page.locator(".login").waitFor();
+  assert.equal(
+    await page.locator('script[src*="telegram-web-app"]').count(),
+    0,
+  );
+  // Exercise the vendored SDK and real HTTP sign-in using a simulated host.
+  await page.addInitScript(() => {
+    window.events = [];
+    window.TelegramWebviewProxy = {
+      postEvent(event, data) {
+        events.push({ event, data: JSON.parse(data || "null") });
+      },
+    };
+  });
+  const fragment = new URLSearchParams({
+    tgWebAppData: signedLaunch(env.TELEGRAM_BOT_TOKEN, id),
+    tgWebAppVersion: "8.0",
+    tgWebAppThemeParams: JSON.stringify(colors),
+  });
+  await page.goto(base + "/?review=1#" + fragment);
+  await page.locator(".focus").waitFor();
+  assert.equal(new URL(page.url()).hash, "");
+  const send = (event, data) =>
+    page.evaluate(
+      ([event, data]) => Telegram.WebView.receiveEvent(event, data),
+      [event, data],
+    );
+  await send("safe_area_changed", { top: 12, bottom: 16 });
+  await send("content_safe_area_changed", { top: 8, bottom: 4 });
+  await send("viewport_changed", { height: 844, is_state_stable: true });
+  assert.equal(
+    await page.locator("html").getAttribute("data-theme"),
+    colorScheme,
+  );
+  assert.equal(
+    await page
+      .locator("nav")
+      .evaluate((el) => getComputedStyle(el).paddingBottom),
+    "30px",
+  );
+  await shot("miniapp", null, ".focus");
+  await page.locator(".focus h1 button").click();
+  await page.waitForFunction(() => Telegram.WebApp.BackButton.isVisible);
+  await send("back_button_pressed");
+  await page.locator(".focus").waitFor();
+  await page.getByLabel("Capture", { exact: true }).click();
+  await page.locator("dialog").waitFor();
+  await send("back_button_pressed");
+  await page.waitForFunction(() => !Telegram.WebApp.BackButton.isVisible);
+  await page.getByRole("button", { name: "Done", exact: true }).click();
+  await page.locator(".yay").waitFor();
+  await page.getByLabel("Lists", { exact: true }).click();
+  await page.getByRole("checkbox").first().click();
+  await page.locator('[aria-checked="true"]').waitFor();
+  const events = await page.evaluate(() => window.events);
+  assert.ok(events.some((e) => e.event === "web_app_ready"));
+  assert.ok(events.some((e) => e.event === "web_app_expand"));
+  assert.deepEqual(
+    events
+      .filter((e) => e.event === "web_app_trigger_haptic_feedback")
+      .map((e) => e.data.type),
+    ["notification", "selection_change"],
+  );
+  await send("theme_changed", {
+    theme_params: { bg_color: dark ? "#ffffff" : "#121212" },
+  });
+  await page.locator('html[data-theme="' + other + '"]').waitFor();
+  await send("viewport_changed", { height: 710, is_state_stable: true });
+  assert.equal(
+    await page
+      .locator("nav")
+      .evaluate((el) => el.getBoundingClientRect().bottom),
+    710,
+  );
+  // A new unapproved launch must never fall back to the previous user's cookie.
+  fragment.set("tgWebAppData", signedLaunch(env.TELEGRAM_BOT_TOKEN, 3));
+  await page.goto(base + "/?review=2#" + fragment);
+  await page.getByText(/Send \/start/).waitFor();
+  assert.equal(await page.locator("main").count(), 0);
+}
+async function telegramMock(page, items, theme) {
+  const [text, rows, { entities }] = homeCard(items);
+  await page.setContent(`<meta name="viewport" content="width=device-width">
+    <style>
+      body { background: #d1e5d5; margin: 12px; font: 15px/1.25 Roboto, sans-serif }
+      article { background: white; border-radius: 16px 16px 16px 4px; padding: 12px 16px; white-space: pre-wrap }
+      section { display: flex; gap: 4px; margin-top: 4px }
+      span { flex: 1; text-align: center; font-weight: 600; padding: 10px;
+        border-radius: 8px; background: #477365; color: white }
+      @media (prefers-color-scheme: dark) {
+        body { background: #0e1621; color: white }
+        article { background: #182533 }
+        span { background: #30455c }
+      }
+    </style><article></article>`);
+  await page.evaluate(
+    ({ text, rows, entities }) => {
+      const card = document.querySelector("article");
+      let start = 0;
+      for (const { offset, length } of entities) {
+        card.append(text.slice(start, offset));
+        const heading = document.createElement("b");
+        heading.textContent = text.slice(offset, offset + length);
+        card.append(heading);
+        start = offset + length;
+      }
+      card.append(text.slice(start));
+      for (const row of rows) {
+        const section = document.createElement("section");
+        for (const button of row) {
+          const span = document.createElement("span");
+          span.textContent = button.text;
+          section.append(span);
+        }
+        document.body.append(section);
+      }
+    },
+    { text, rows, entities },
+  );
+  await page.screenshot({
+    path: dir + "/home-telegram-" + theme + ".png",
+    fullPage: true,
+    scale: "css",
+  });
+}
 function tone() {
   const data = Buffer.alloc(44 + 8000 * 2 * 6);
   data.write("RIFF");
@@ -85,11 +239,18 @@ try {
         await page.waitForTimeout(105);
         await page.screenshot({
           path: dir + "/" + name + "-" + colorScheme + ".png",
+          scale: homeOnly || miniAppOnly ? "css" : "device",
           animations: name === "done" ? "allow" : "disabled",
         });
         assert.deepEqual(errors, []);
       }
-      await shot("login", null, ".login");
+      if (miniAppOnly) {
+        await miniAppReview(page, colorScheme, shot);
+        assert.deepEqual(errors, []);
+        await context.close();
+        return;
+      }
+      if (!homeOnly) await shot("login", null, ".login");
       const u = await (
         await context.request.post(base + "/api/v1/dev/login", {
           data: { name: colorScheme },
@@ -129,7 +290,64 @@ try {
       const note = await seed(
         "Little joys this week\n\nThe light in the kitchen at 7.\nA very good peach.\nThe sound of rain on the skylight.\n\nMore mornings like this, please.",
       );
-      await s.patch(note.id, { pinned: true });
+      await s.patch(homeOnly ? recipe.id : note.id, { pinned: true });
+      if (homeOnly) {
+        await s.patch(heard.id, { archived: true });
+        await s.patch(snippet.id, { archived: true });
+        await page.goto(base + "/?review=1#inbox");
+        await shot("inbox-categories", null, ".inbox .itemrow");
+        assert.deepEqual(
+          await page.locator(".chips button").allTextContents(),
+          [
+            "All13",
+            "Tasks5",
+            "Shopping1",
+            "Notes3",
+            "Links1",
+            "Recipes1",
+            "Contacts1",
+            "Heard0",
+            "Videos1",
+            "AI bits0",
+            "Pinned1",
+            "Archived2",
+          ],
+        );
+        const titles = page.locator(".itemrow strong");
+        assert.deepEqual((await titles.allTextContents()).slice(0, 3), [
+          note.title,
+          recipe.title,
+          link.title,
+        ]);
+        await page.getByRole("button", { name: "Heard 0" }).click();
+        await page.locator(".inbox .empty").waitFor();
+        assert.equal(await titles.count(), 0);
+        await page.getByRole("button", { name: "Notes 3" }).click();
+        await titles.nth(2).waitFor();
+        await page.locator(".itemrow").nth(3).waitFor({ state: "detached" });
+        assert.deepEqual(await titles.allTextContents(), [
+          note.title,
+          photo.title,
+          audio.title,
+        ]);
+        await titles.first().click();
+        await page.locator("header .back").click();
+        await page
+          .locator('.chips [aria-pressed="true"]')
+          .filter({ hasText: "Notes" })
+          .waitFor();
+        await page.getByRole("button", { name: "Pinned 1" }).click();
+        await page.locator(".itemrow").nth(1).waitFor({ state: "detached" });
+        assert.deepEqual(await titles.allTextContents(), [recipe.title]);
+        await telegramMock(
+          await context.newPage(),
+          await s.items(),
+          colorScheme,
+        );
+        assert.deepEqual(errors, []);
+        await context.close();
+        return;
+      }
       await page.goto(
         base + "/auth/magic?token=" + service.issue(u.id, "magic"),
       );
